@@ -188,23 +188,19 @@ def extract_wav_fmt_and_data(wav: bytes) -> tuple[dict, bytes]:
 
 
 def bcmedia_adpcm_packet(block: bytes) -> bytes:
-    # Port of neolink bcmedia_adpcm() + padding rules.
-    # block must be: 4 bytes predictor state + N bytes adpcm payload.
+    # A talk frame carries one DVI-4 block with a four-byte predictor header.
     if len(block) < 5:
         raise ValueError("ADPCM block too small")
-    payload_len = len(block) + 4  # + magic u16 + blocksize u16
-    # Neolink format: "block size without header, halved" (DVI-4 payload bytes / 2).
-    block_size = (len(block) - 4) // 2
+    payload_len = len(block) + 4  # marker and format fields
     header = struct.pack(
         "<IHHHH",
         0x62773130,  # MAGIC_HEADER_BCMEDIA_ADPCM
         payload_len,
         payload_len,
         0x0100,  # MAGIC_HEADER_BCMEDIA_ADPCM_DATA
-        block_size,
+        2,  # Format field used by the official Reolink gateway for cmd 202.
     )
-    pad_len = (-len(block)) % 8
-    return header + block + (b"\x00" * pad_len)
+    return header + block
 
 
 def talk_binary_payload(
@@ -477,60 +473,31 @@ def _ima_encode_nibble(sample: int, predictor: int, step_index: int) -> tuple[in
 
 
 def ima_adpcm_encode_dvi_blocks(pcm_s16le: bytes, *, full_block_size: int) -> bytes:
-    """Encode PCM s16le into DVI-4 ADPCM blocks.
+    """Encode PCM s16le into the official Reolink talk ADPCM layout.
 
-    Block layout expected by neolink talk:
-    - 2 bytes: initial predictor sample (i16 LE)
-    - 1 byte: step index
-    - 1 byte: reserved (0)
-    - (full_block_size - 4) bytes: packed nibbles, 2 samples per byte
+    Each block stores the starting decoder state as a little-endian predictor,
+    step index, and reserved byte. All PCM samples are encoded as deltas, with
+    the earlier sample in the high nibble.
     """
     if full_block_size < 8:
         raise ValueError("full_block_size too small")
     if len(pcm_s16le) % 2 != 0:
         raise ValueError("PCM length must be even (s16le)")
 
-    payload_bytes = full_block_size - 4
-    payload_samples = payload_bytes * 2
-
-    # Convert pcm bytes to list of i16
-    sample_count = len(pcm_s16le) // 2
-    samples = struct.unpack("<" + ("h" * sample_count), pcm_s16le) if sample_count else ()
-    if not samples:
-        return b""
-
-    # Streaming-style: each block header contains the current predictor + index
-    # (the "last output" state), followed by payload_samples ADPCM-coded samples.
-    predictor = int(samples[0])
-    step_index = 0
-    pos = 1  # first sample is used as initial predictor
-
+    samples_per_block = (full_block_size - 4) * 2
+    samples = struct.unpack(f"<{len(pcm_s16le) // 2}h", pcm_s16le)
+    predictor = step_index = 0
     out = bytearray()
-    while pos <= len(samples):
-        block = bytearray()
-        block += struct.pack("<hBB", predictor, step_index, 0)
 
-        nibble_acc = None
-        # Encode a fixed number of samples per block.
-        for _ in range(payload_samples):
-            s = int(samples[pos]) if pos < len(samples) else 0
-            pos += 1
-            nib, predictor, step_index = _ima_encode_nibble(s, predictor, step_index)
-            if nibble_acc is None:
-                nibble_acc = nib
-            else:
-                block.append((nibble_acc & 0xF) | ((nib & 0xF) << 4))
-                nibble_acc = None
-        if nibble_acc is not None:
-            block.append(nibble_acc & 0xF)
+    for start in range(0, len(samples), samples_per_block):
+        out.extend(struct.pack("<hBB", predictor, step_index, 0))
 
-        if len(block) < full_block_size:
-            block.extend(b"\x00" * (full_block_size - len(block)))
-        out += block[:full_block_size]
-
-        # Stop once we've consumed all input samples and emitted at least one block.
-        if pos >= len(samples):
-            break
+        for pos in range(start, start + samples_per_block, 2):
+            first = samples[pos] if pos < len(samples) else 0
+            second = samples[pos + 1] if pos + 1 < len(samples) else 0
+            high, predictor, step_index = _ima_encode_nibble(first, predictor, step_index)
+            low, predictor, step_index = _ima_encode_nibble(second, predictor, step_index)
+            out.append((high << 4) | low)
 
     return bytes(out)
 
@@ -773,11 +740,10 @@ async def talk_playback(
         else:
             raise
 
-    # `lengthPerEncoder` in TalkAbility is not consistently documented across
-    # models/firmware. In practice, the WAV `block_align` coming out of ffmpeg is
-    # the most reliable "bytes per ADPCM block" value for chunking and pacing.
-    full_block_size = int(block_align or ability.length_per_encoder)
-    payloads = talk_binary_payload(adpcm_bytes, full_block_size, blocks_per_payload=4)
+    full_block_size = block_align or (ability.length_per_encoder // 2) + 4
+    # The Reolink CLI sends a single ADPCM block per talk frame.
+    payloads = talk_binary_payload(adpcm_bytes, full_block_size, blocks_per_payload=1)
+    block_seconds = ((full_block_size - 4) * 2) / ability.sample_rate
     _LOGGER.debug(
         "Talk configured: enc=%s, sending %d payloads (%d ADPCM bytes, block=%d)",
         getattr(enc_used, "value", str(enc_used)),
@@ -786,26 +752,27 @@ async def talk_playback(
         full_block_size,
     )
 
+    loop = asyncio.get_running_loop()
+    deadline = loop.time()
     try:
-        for index, (payload, blocks_in_payload) in enumerate(payloads):
+        for index, (payload, _) in enumerate(payloads):
             if cancel is not None and cancel.is_set():
                 _LOGGER.debug("Talk playback aborted after %d/%d payloads", index, len(payloads))
                 break
 
+            # Use a monotonic deadline so transport and scheduling delays do not accumulate.
+            deadline = max(deadline + block_seconds, loop.time())
             await send_talk_binary(bc, channel, payload, enc_type=enc_used)
-
-            # Pace like neolink: sleep for the playback time of the data we just sent.
-            adpcm_len = full_block_size * blocks_in_payload
-            samples_sent = (adpcm_len - 4 * blocks_in_payload) * 2 + blocks_in_payload
-            play_length = samples_sent / float(ability.sample_rate)
+            delay = deadline - loop.time()
+            if delay <= 0:
+                continue
             if cancel is None:
-                await asyncio.sleep(play_length)
+                await asyncio.sleep(delay)
             else:
-                # Same pacing, but react to a stop request immediately.
                 try:
-                    await asyncio.wait_for(cancel.wait(), timeout=play_length)
+                    await asyncio.wait_for(cancel.wait(), timeout=delay)
                 except TimeoutError:
-                    pass  # normal pacing elapsed, keep streaming
+                    pass
     finally:
         try:
             await bc.send(cmd_id=11, channel=channel, enc_type=enc_used)
