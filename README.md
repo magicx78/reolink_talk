@@ -98,7 +98,8 @@ You can:
 - Call `media_player.play_media` from automations/scripts.
 - Use the volume slider (software volume; some camera models may also support hardware speak volume).
 - Abort a running announcement with `media_player.media_stop` (or the
-  play/pause button on a media player card).
+  play/pause button on a media player card). A second `play_media` while one
+  is running waits for it to finish instead of cutting it off.
 
 ### 🎛️ Note on media player cards
 
@@ -133,8 +134,11 @@ data:
 
 ### 🎵 Example: play a local file
 
-`local` is the Home Assistant media-directory ID in the URI below. Do **not**
-add a second `/local` unless that is an actual subdirectory of your media
+`local` is the Home Assistant media-directory ID in the URI below, so no
+second `/local` is needed. Paths written for versions up to 0.3.3 (for example
+`media-source://media_source/local/local/doorbell.mp3` or
+`.../local/media/doorbell.mp3`) keep working: if the file is not found under
+the standard reading, the old one is tried. Paths can never leave the media
 folder.
 
 ```yaml
