@@ -155,6 +155,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._lock = asyncio.Lock()
         self._volume_lock = asyncio.Lock()
         self._hardware_volume_active = False
+        # True while the shown level was reported by the camera (not set by the
+        # user): the camera applies it, so software gain must stay 1.0 even
+        # when hardware mode is off (core Reolink entry unloaded/reloading).
+        self._level_from_camera = False
         self._last_camera_volume: int | None = None
         self._settled_volume = 1.0
         self._volume_requests: dict[object, float] = {}
@@ -361,6 +365,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             return
         self._last_camera_volume = camera_volume
         self._hardware_volume_active = True
+        self._level_from_camera = True
         self._settled_volume = camera_volume / 100
         self._publish_volume()
 
@@ -368,6 +373,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         from reolink_aio.exceptions import ReolinkError
 
         volume = max(0.0, min(1.0, float(volume)))
+        self._level_from_camera = False
         request = object()
         self._volume_requests[request] = volume
         self._publish_volume()
@@ -401,6 +407,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                     # even an unchanged one, restores hardware mode and the
                     # camera's real value instead of leaving software mode stuck.
                     self._last_camera_volume = None
+                    # The settled level is the user's: apply it in software.
+                    self._level_from_camera = False
                     _LOGGER.debug(
                         "Camera volume update failed on %s (%s); using software volume",
                         self.entity_id,
@@ -742,7 +750,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         return host
 
     def _software_volume(self) -> float:
-        if self._hardware_volume_active or self._attr_volume_level is None:
+        if self._hardware_volume_active or self._level_from_camera or self._attr_volume_level is None:
             return 1.0
         return float(self._attr_volume_level)
 

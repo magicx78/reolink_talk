@@ -326,3 +326,28 @@ async def test_camera_without_cached_speaker_field_does_not_fail_volume_binding(
 
     assert player.volume_level == 1
     api.set_volume.assert_not_awaited()
+
+
+async def test_unbind_does_not_turn_the_camera_level_into_software_gain():
+    """While the core Reolink entry is unloaded/reloading, the camera still
+    applies its own volume: the level shown (from the camera) must not be
+    applied again in software (camera 30 -> 0.09 otherwise)."""
+    entry, _api = _make_entry("volume_speak", camera_volume=30)
+    player = _make_player(entry)
+    player._bind_camera_volume()
+    assert player._software_volume() == 1
+
+    entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+    player._bind_camera_volume()  # unbinds
+    assert player.volume_level == 0.3
+    assert player._software_volume() == 1
+
+    await player.async_set_volume_level(0.5)  # the user moves the slider
+    assert player._software_volume() == 0.5
+
+    replacement, _ = _make_entry("volume_speak", camera_volume=30)
+    entry.runtime_data = replacement.runtime_data
+    entry.state = ConfigEntryState.LOADED
+    player._bind_camera_volume()
+    assert player.volume_level == 0.3
+    assert player._software_volume() == 1
