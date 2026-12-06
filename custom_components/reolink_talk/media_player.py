@@ -465,8 +465,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 cancel = self._cancel_playback = asyncio.Event()
                 self._publish_playback_state()
                 try:
-                    media_bytes = await self._resolve_media_bytes(media_type, media_id)
-                    if not cancel.is_set():
+                    # Abortable: a clip download (maybe a live stream sent as a
+                    # clip) must not hold the lock until its size/time limit.
+                    media_bytes = await self._unless_cancelled(self._resolve_media_bytes(media_type, media_id), cancel)
+                    if media_bytes is not None and not cancel.is_set():
                         await self._play_bytes_or_drop_host(media_bytes, cancel=cancel)
                 except Exception:
                     # Media IDs can carry auth tokens.
@@ -477,6 +479,25 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         finally:
             self._pending_clips -= 1
             self._update_music()
+
+    @staticmethod
+    async def _unless_cancelled(coro, cancel: asyncio.Event):
+        """Await coro, or stop it and return None once cancel is set."""
+        work = asyncio.ensure_future(coro)
+        stop = asyncio.ensure_future(cancel.wait())
+        try:
+            await asyncio.wait({work, stop}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+            raise
+        finally:
+            stop.cancel()
+        if not work.done():
+            work.cancel()
+            await asyncio.gather(work, return_exceptions=True)
+            return None
+        return work.result()
 
     def _update_music(self) -> None:
         if (music := self._music) is not None:

@@ -560,11 +560,12 @@ async def test_removal_lock_wait_is_bounded(monkeypatch):
     player = _make_player()
     stuck = asyncio.Event()
 
-    async def resolve(media_type, media_id):
+    async def play_ignoring_cancel(media_bytes, *, cancel=None):
         stuck.set()
         await asyncio.Event().wait()
 
-    player._resolve_media_bytes = resolve
+    _stub_resolve(player)
+    player._play_bytes = play_ignoring_cancel
     player._talk_host = FakeHost()
     play = asyncio.create_task(player.async_play_media("music", "one"))
     await stuck.wait()
@@ -1018,3 +1019,74 @@ async def test_drop_after_cut_short_login_closes_real_reolink_socket(socket_enab
             writer.close()
         server.close()
         await server.wait_closed()
+
+
+# --- a clip download (possibly a live stream) can be aborted ---------------
+
+RADIO_URL = "https://radio.invalid/live.mp3?token=SECRET123"
+
+
+def _endless_radio(monkeypatch):
+    """Real fetch_bytes against a never-ending HTTP body."""
+    from contextlib import asynccontextmanager
+
+    from custom_components.reolink_talk import talk
+
+    downloading = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def chunks(size):
+        downloading.set()
+        try:
+            while True:
+                yield b"x"
+                await asyncio.sleep(0.001)
+        finally:
+            finished.set()
+
+    @asynccontextmanager
+    async def get(url, allow_redirects=True):
+        yield SimpleNamespace(
+            status=200, content_length=None, raise_for_status=lambda: None, content=SimpleNamespace(iter_chunked=chunks)
+        )
+
+    monkeypatch.setattr(talk, "async_get_clientsession", lambda hass: SimpleNamespace(get=get))
+    monkeypatch.setattr("homeassistant.components.media_player.async_process_play_media_url", lambda hass, url: url)
+    return downloading, finished
+
+
+@pytest.mark.parametrize("abort", ["media_stop", "media_pause", "removal"])
+async def test_abort_during_clip_download_releases_the_entity(monkeypatch, talk_calls, abort):
+    downloading, finished = _endless_radio(monkeypatch)
+    player = _make_player()
+
+    play = asyncio.create_task(player.async_play_media("music", RADIO_URL))
+    await asyncio.wait_for(downloading.wait(), timeout=2)
+    assert player._lock.locked()
+
+    if abort == "removal":
+        await asyncio.wait_for(player.async_will_remove_from_hass(), timeout=2)
+    else:
+        await getattr(player, f"async_{abort}")()
+    await asyncio.wait_for(play, timeout=2)
+
+    assert finished.is_set()  # the download itself was stopped
+    assert not player._lock.locked()
+    assert talk_calls == []
+    assert player.state == MediaPlayerState.IDLE
+
+
+async def test_clip_download_time_limit_logs_no_url(monkeypatch, talk_calls, caplog):
+    from custom_components.reolink_talk import talk
+
+    _endless_radio(monkeypatch)
+    monkeypatch.setattr(talk, "CLIP_DOWNLOAD_TIMEOUT", 0.05)
+    player = _make_player()
+
+    with pytest.raises(talk.MediaFetchError, match="timed out"):
+        await asyncio.wait_for(player.async_play_media("music", RADIO_URL), timeout=2)
+
+    assert "play_media failed" in caplog.text
+    assert "SECRET123" not in caplog.text
+    assert "radio.invalid" not in caplog.text
+    assert not player._lock.locked()

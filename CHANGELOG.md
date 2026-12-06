@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   back to software instead of breaking the entity.
 - A clip interrupting music no longer logs out the kept camera session; a
   logout that gets cut short still completes, so no session is left open.
+- A clip download is limited to 50 MB and 60 s and can be aborted with
+  stop/pause. Before, a live stream played as a clip (e.g. a radio station
+  picked in the media browser) downloaded until Home Assistant's 5-minute
+  timeout and blocked the player meanwhile.
 
 ## [0.4.1] - 2026-12-06
 

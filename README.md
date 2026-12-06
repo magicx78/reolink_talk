@@ -174,7 +174,9 @@ data:
 HTTP(S) music sent with `media_content_type: music` and `enqueue: replace`
 (what Music Assistant does) streams in the background through FFmpeg; the
 service call returns at once. Other `play_media` calls are clips: they play to
-the end, and a second one waits for the running one.
+the end, and a second one waits for the running one. Live streams (radio) must
+be played as music with `enqueue: replace`; a clip is downloaded whole first and
+that download is limited to 50 MB and 60 s (stop/pause abort it).
 
 - A clip or announcement interrupts the music; the music resumes afterwards if
   it was playing.

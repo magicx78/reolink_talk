@@ -222,6 +222,13 @@ def talk_binary_payload(
     return out
 
 
+# A clip (anything not streamed as music) is downloaded whole before it is
+# played. Live streams sent as a clip would otherwise download until Home
+# Assistant's session timeout while holding the entity lock.
+CLIP_DOWNLOAD_MAX_BYTES: Final = 50 * 1024 * 1024
+CLIP_DOWNLOAD_TIMEOUT: Final = 60.0
+
+
 class MediaFetchError(RuntimeError):
     """Media download failed. The message never contains the URL."""
 
@@ -255,14 +262,31 @@ async def fetch_bytes(hass: HomeAssistant, url: str) -> bytes:
         pass
 
     try:
-        async with session.get(fetch_url, allow_redirects=True) as resp:
-            resp.raise_for_status()
-            return await resp.read()
+        async with asyncio.timeout(CLIP_DOWNLOAD_TIMEOUT):
+            async with session.get(fetch_url, allow_redirects=True) as resp:
+                resp.raise_for_status()
+                return await _read_capped(resp)
     except aiohttp.ClientResponseError as err:
         # aiohttp error texts contain the (signed) URL; keep it out of the log.
         raise MediaFetchError(f"Media download failed: HTTP {err.status}") from None
-    except (aiohttp.ClientError, TimeoutError) as err:
+    except TimeoutError:
+        # Covers our own time limit and aiohttp's timeouts alike.
+        raise MediaFetchError("Media download failed: timed out") from None
+    except aiohttp.ClientError as err:
         raise MediaFetchError(f"Media download failed: {type(err).__name__}") from None
+
+
+async def _read_capped(resp) -> bytes:
+    """Read a clip body, refusing more than CLIP_DOWNLOAD_MAX_BYTES."""
+    limit = CLIP_DOWNLOAD_MAX_BYTES
+    if resp.content_length is not None and resp.content_length > limit:
+        raise MediaFetchError("Media download failed: too large")
+    body = bytearray()
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        body += chunk
+        if len(body) > limit:
+            raise MediaFetchError("Media download failed: too large")
+    return bytes(body)
 
 
 async def ffmpeg_to_adpcm_wav(
