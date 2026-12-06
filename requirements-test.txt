@@ -1,4 +1,6 @@
 pytest>=8.3
 pytest-asyncio>=0.24
-reolink-aio==0.21.15
-ruff>=0.8
+# Newest reolink-aio (the one bundled with Home Assistant 2026.12.0). The
+# Home Assistant job (requirements-test-ha.txt) covers the older 0.21.x line.
+reolink-aio==0.23.2
+ruff==0.17.6

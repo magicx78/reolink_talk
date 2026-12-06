@@ -1,0 +1,144 @@
+name: HA compatibility
+
+# Weekly check against the newest Home Assistant and reolink-aio releases, so
+# breakage (for example in the private reolink_aio attributes used by talk.py)
+# is noticed before users hit it. The pinned test suites in tests.yaml keep
+# using the versions in requirements-test*.txt; this one deliberately does not.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  compat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Install latest Home Assistant and reolink-aio
+        id: install
+        run: |
+          # PyTurboJPEG: needed by the camera component, which the core reolink
+          # integration imports. HA pins it in its own camera manifest.
+          pip install homeassistant reolink-aio PyTurboJPEG pytest pytest-asyncio "ruff==0.17.6"
+          HA=$(pip show homeassistant | awk '/^Version:/ {print $2}')
+          AIO=$(pip show reolink-aio | awk '/^Version:/ {print $2}')
+          echo "ha=$HA" >> "$GITHUB_OUTPUT"
+          echo "aio=$AIO" >> "$GITHUB_OUTPUT"
+          echo "Home Assistant $HA, reolink-aio $AIO"
+
+      - name: Show the reolink-aio version Home Assistant itself pins
+        run: |
+          python - <<'PYEOF'
+          import json, pathlib, homeassistant
+          manifest = pathlib.Path(homeassistant.__file__).parent / "components/reolink/manifest.json"
+          print("HA pins:", json.loads(manifest.read_text())["requirements"])
+          PYEOF
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Check the APIs this integration relies on
+        id: api
+        continue-on-error: true
+        run: |
+          python - <<'PYEOF'
+          import importlib, sys
+          checks = [
+              ("homeassistant.components.media_player", "MediaPlayerEntity"),
+              ("homeassistant.components.media_player", "MediaPlayerEntityFeature"),
+              ("homeassistant.components.media_player", "MediaPlayerDeviceClass"),
+              ("homeassistant.components.media_player", "async_process_play_media_url"),
+              ("homeassistant.components.media_source", "async_resolve_media"),
+              ("homeassistant.components.http.auth", "async_sign_path"),
+              ("homeassistant.helpers.entity_platform", "AddConfigEntryEntitiesCallback"),
+              ("homeassistant.helpers.aiohttp_client", "async_get_clientsession"),
+              ("homeassistant.helpers.network", "get_url"),
+              ("homeassistant.config_entries", "ConfigFlow"),
+              ("homeassistant.config_entries", "OptionsFlow"),
+              # private reolink_aio parts that talk.py reaches into
+              ("reolink_aio.api", "Host"),
+              ("reolink_aio.baichuan", "Baichuan"),
+              ("reolink_aio.baichuan.util", "EncType"),
+              ("reolink_aio.baichuan.util", "HEADER_MAGIC"),
+              ("reolink_aio.baichuan.util", "encrypt_baichuan"),
+          ]
+          failed = []
+          for module, attr in checks:
+              try:
+                  if not hasattr(importlib.import_module(module), attr):
+                      failed.append(f"{module}.{attr} is missing")
+              except ImportError as err:
+                  failed.append(f"{module}: ImportError: {err}")
+          from reolink_aio.baichuan import Baichuan
+          for attr in ("_aes_encrypt", "_connect_if_needed"):
+              if not hasattr(Baichuan, attr):
+                  failed.append(f"Baichuan.{attr} is missing")
+          if failed:
+              print("Breaking changes detected:")
+              for item in failed:
+                  print(f"  - {item}")
+              sys.exit(1)
+          print("All checked APIs are present")
+          PYEOF
+
+      - name: Tests (unit tests with the real reolink_aio classes and real Home Assistant)
+        id: tests
+        continue-on-error: true
+        run: pytest -v --tb=short
+
+      - name: Open an issue when something broke
+        if: steps.tests.outcome == 'failure' || steps.api.outcome == 'failure'
+        uses: actions/github-script@v9
+        env:
+          HA_VERSION: ${{ steps.install.outputs.ha }}
+          AIO_VERSION: ${{ steps.install.outputs.aio }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          API_OUTCOME: ${{ steps.api.outcome }}
+        with:
+          script: |
+            const ha = process.env.HA_VERSION;
+            const aio = process.env.AIO_VERSION;
+            const title = `Compatibility problem with Home Assistant ${ha} / reolink-aio ${aio}`;
+            const open = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'ha-compat',
+            });
+            if (open.data.some(i => i.title === title)) {
+              console.log('Issue already exists, skipping');
+              return;
+            }
+            const mark = o => (o === 'success' ? 'ok' : 'FAILED');
+            const body = [
+              '## Automatic compatibility check',
+              '',
+              '| | |',
+              '|---|---|',
+              `| Home Assistant | ${ha} |`,
+              `| reolink-aio | ${aio} |`,
+              `| API check | ${mark(process.env.API_OUTCOME)} |`,
+              `| Tests | ${mark(process.env.TESTS_OUTCOME)} |`,
+              '',
+              `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              '',
+              `Release notes: https://github.com/home-assistant/core/releases/tag/${ha}`,
+            ].join('\n');
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['ha-compat'],
+            });

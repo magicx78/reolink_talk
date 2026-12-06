@@ -1,0 +1,72 @@
+name: Release
+
+# Publishes a GitHub release (HACS reads releases) when the version in
+# manifest.json has no tag yet. The release notes are the matching section of
+# CHANGELOG.md. Bumping the version is a deliberate act: this workflow never
+# changes any file.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install -r requirements-test-ha.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -v
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get version
+        id: ver
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('custom_components/reolink_talk/manifest.json'))['version'])")
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Check if the tag exists
+        id: check
+        run: |
+          if git ls-remote --tags origin "${{ steps.ver.outputs.tag }}" | grep -q .; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          # Release notes = the lines after "## [x.y.z]" up to the next "## [".
+          awk -v ver="${TAG#v}" '
+            { sub(/\r$/, "") }
+            index($0, "## [") == 1 {
+              if (found) exit
+              found = (index($0, "## [" ver "]") == 1)
+              next
+            }
+            found { print }
+          ' CHANGELOG.md > "$NOTES" || true
+          if ! grep -q '[^[:space:]]' "$NOTES"; then
+            echo "::warning::No CHANGELOG.md section for $TAG, using the default text"
+            echo "Version $TAG, see CHANGELOG.md" > "$NOTES"
+          fi
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes-file "$NOTES" \
+            --target main

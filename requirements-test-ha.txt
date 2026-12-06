@@ -1,9 +1,14 @@
 # Full Home Assistant test harness. Pins the exact HA release (needs Python >= 3.14
 # for HA >= 2026.3). Keep in sync with the HA version you run in production.
-pytest-homeassistant-custom-component==0.13.364
-reolink-aio==0.21.15
+# 0.13.375 is the newest release on PyPI and bundles Home Assistant 2026.10.4.
+# (It cannot load Home Assistant 2026.12.0 yet: httpx import-order error. The
+# weekly ha-compat workflow covers the newest Home Assistant without it.)
+pytest-homeassistant-custom-component==0.13.375
+# The reolink-aio version Home Assistant 2026.10.4 pins in
+# homeassistant/components/reolink/manifest.json.
+reolink-aio==0.21.18
 # The core "reolink" integration (our manifest dependency) imports the camera
 # component, which needs PyTurboJPEG at import time. Take the pin from
 # homeassistant/components/camera/manifest.json of the HA release above.
 PyTurboJPEG==1.8.3
-ruff>=0.8
+ruff==0.17.6

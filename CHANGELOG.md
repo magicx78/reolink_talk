@@ -3,6 +3,108 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Takes in the outside pull requests #8 and #9, plus a maintenance pass
+(2026-12-06) checked against Home Assistant 2026.12.0 and reolink-aio 0.23.2.
+
+### Fixed
+
+- **Standard local-media IDs work.** `media-source://media_source/local/doorbell.mp3`
+  now reads `local` as Home Assistant's media-directory ID; no duplicated
+  `/local` is needed. ([#8](https://github.com/magicx78/reolink_talk/pull/8)
+  by @XHyperDEVX)
+- **Short announcements start without per-frame acknowledgement delays.**
+  Binary Baichuan talk packets (cmd 202) are written through
+  `send_without_wait()` and paced locally instead of waiting for an often
+  delayed or absent camera response for every frame. (#8 by @XHyperDEVX)
+- The Baichuan talk session is kept open after the setup probe, so an
+  announcement no longer pays a connection and login round-trip first.
+  (#8 by @XHyperDEVX)
+- **Talk audio matches the official Reolink format.** New IMA ADPCM encoder
+  (high nibble first, decoder state carried across blocks), the BcMedia
+  frame header used by the official Reolink gateway, one ADPCM block per talk
+  frame, and pacing against a monotonic deadline so transport delays do not
+  add up. ([#9](https://github.com/magicx78/reolink_talk/pull/9) by
+  @inventor7777)
+- Local media paths written for the earlier reading of this integration
+  (`.../local/local/x.mp3`, `.../local/media/x.mp3`, `.../local/x.mp3` meaning
+  the `media` folder) keep working: if the file is not found under the
+  standard reading, the old reading is tried. A reading that would leave its
+  media folder through `..` or an absolute path is skipped, and no such path
+  is ever read. Symlinks placed inside a media folder (e.g. a NAS share) are
+  followed, as in Home Assistant's own media source.
+- A failed or cancelled announcement drops and logs out the kept talk session,
+  so the next one starts with a fresh login instead of hitting reolink-aio's
+  15-second guard against repeated logins. The setup probe now runs under the
+  entity lock, so an early `play_media` waits for it.
+- If the kept talk session cannot log in again (for example the camera closed
+  the idle connection and reolink-aio refuses a new login within 15 s), the
+  announcement retries once with a fresh session instead of failing.
+- With the volume slider at 0, announcements are now silent; before, 0 was
+  treated like "not set" and played at full volume.
+- Removing the entity (unload, reload, Home Assistant shutdown) leaves no
+  camera talk session open: it stops the running announcement, waits (at most
+  10 s) for it to close its talk session, then logs out. Announcements still
+  queued at that moment are dropped instead of opening a new session.
+- The `play_media` error log no longer contains the media ID (TTS and media
+  URLs can carry auth tokens).
+- A failed media download no longer logs the download URL: aiohttp's error
+  text (which contains the signed Home Assistant URL with its auth token) is
+  replaced by a plain `Media download failed: HTTP <status>` or the error
+  class name.
+
+### Verified
+
+- Imports and APIs used by `talk.py`, `media_player.py` and `util.py` (including
+  the private `Baichuan._aes_encrypt`, `_connect_if_needed`,
+  `_connection.send_without_wait`, `_mess_id` and `util.EncType` /
+  `encrypt_baichuan` / `HEADER_MAGIC`) are unchanged between reolink-aio 0.21.15 and 0.23.2. The suite passes with
+  reolink-aio 0.21.18 + Home Assistant 2026.10.4 (full harness) and with
+  reolink-aio 0.23.2 + Home Assistant 2026.12.0 (plain `pytest`; the harness
+  plugin cannot load 2026.12.0 yet). No Home Assistant deprecation warnings
+  originate from this integration. Not tested against a real camera.
+
+### Added
+
+- `.github/workflows/ha-compat.yaml`: weekly check against the newest Home
+  Assistant and reolink-aio (lint, API presence check including the private
+  reolink-aio attributes, tests); opens an issue labelled `ha-compat` when it
+  breaks.
+- `.github/workflows/release.yaml`: creates the GitHub release (and tag) from
+  `manifest.json` and the matching `CHANGELOG.md` section when that version has
+  no tag yet, after lint and the Home Assistant test suite pass.
+
+### Changed
+
+- A second `play_media` while an announcement is running waits for it again
+  (as in 0.3.3) instead of interrupting it, which an intermediate version of
+  #8 did. `media_stop` / `media_pause` still abort the running announcement.
+- CI: `actions/checkout` v4 -> v7, `actions/setup-python` v5 -> v7.
+- Test pins: `pytest-homeassistant-custom-component` 0.13.364 -> 0.13.375
+  (Home Assistant 2026.10.4), HA-job `reolink-aio` 0.21.15 -> 0.21.18 (what that
+  Home Assistant pins), lightweight-job `reolink-aio` 0.21.15 -> 0.23.2 (newest),
+  `ruff` pinned to 0.17.6 instead of `>=0.8` so CI does not break on a new
+  ruff release.
+- `pyproject.toml`: set `asyncio_default_fixture_loop_scope` to silence the
+  pytest-asyncio deprecation warning.
+- `.gitignore`: also ignore `.env`, `venv/`, `.claude/`, `*.pyo`.
+
+## [0.3.3] - 2026-11-10
+
+### Fixed
+
+- `media_player.volume_set` no longer raises on a Baichuan-only camera (HTTP
+  disabled): a failed HTTP login is now handled like an unsupported hardware
+  volume, the software volume is still applied. Regression test added.
+
+## [0.3.2] - 2026-10-02
+
+### Fixed
+
+- Compatibility with reolink-aio 0.21.17, which removed `baichuan.xmls`: the
+  talk extension XML header is now written inline.
+
 ## [0.3.1] - 2026-09-06
 
 Compatibility pass for Home Assistant 2026.9.1 (Python 3.14, reolink-aio 0.21.15).

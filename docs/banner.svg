@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="title desc">
+  <!-- README banner. Same layout as the ha-openwrt-router banner, IoT OWL design (owl-brand 1.0.0):
+       colours from owl-tokens.css, text in Syncopate 700 and JetBrains Mono. The fonts are not
+       embedded: docs/banner.png is rendered from this file with node brand/render.js. -->
+  <title id="title">Reolink Talk for Home Assistant</title>
+  <desc id="desc">Dark banner with a neon-green camera that speaks.</desc>
+  <defs>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse"><path d="M48 0H0V48" fill="none" stroke="#aaff00" stroke-opacity=".075"/></pattern>
+    <radialGradient id="glow"><stop stop-color="#aaff00" stop-opacity=".12"/><stop offset="1" stop-color="#aaff00" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1200" height="340" rx="4" fill="#060412"/>
+  <rect width="1200" height="340" fill="url(#grid)"/>
+  <circle cx="960" cy="160" r="240" fill="url(#glow)"/>
+  <path d="M0 0H1200M0 339H1200" stroke="#aaff00" stroke-opacity=".35"/>
+  <text x="60" y="60" fill="#aaff00" font-family="'JetBrains Mono',ui-monospace,monospace" font-size="14" letter-spacing="4">OPEN SOURCE  /  HOME ASSISTANT  /  REOLINK</text>
+  <text x="56" y="145" fill="#ffffff" font-family="Syncopate,Barlow,sans-serif" font-weight="700" font-size="62" letter-spacing="3">REOLINK</text>
+  <text x="56" y="218" fill="#aaff00" font-family="Syncopate,Barlow,sans-serif" font-weight="700" font-size="62" letter-spacing="3">TALK</text>
+  <text x="60" y="271" fill="#d8f0c0" font-family="'JetBrains Mono',ui-monospace,monospace" font-size="17" letter-spacing="1">YOUR VOICE. YOUR CAMERA. YOUR HOME ASSISTANT.</text>
+  <!-- camera line art: the icon drawing (brand/icon.svg) at 1.6x with the banner's thin lines -->
+  <g transform="translate(960 168) scale(1.6) translate(-126 -128)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M102 152V182M74 190H130" fill="none" stroke="#aaff00" stroke-opacity=".45" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <path d="M52 68H152L168 84V136L152 152H52L36 136V84Z" fill="#0b1409" stroke="#aaff00" stroke-opacity=".55" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <path d="M52 98V122M63 94V126M74 98V122" fill="none" stroke="#00ffaa" stroke-opacity=".8" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <circle cx="116" cy="110" r="27" fill="#060412" stroke="#aaff00" stroke-opacity=".55" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <circle cx="116" cy="110" r="7.5" fill="#aaff00"/>
+    <path d="M178.4 94.6A24 24 0 0 1 178.4 125.4" fill="none" stroke="#00ffaa" stroke-opacity=".9" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <path d="M190.6 84.3A40 40 0 0 1 190.6 135.7" fill="none" stroke="#00ffaa" stroke-opacity=".6" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <path d="M202.9 74A56 56 0 0 1 202.9 146" fill="none" stroke="#00ffaa" stroke-opacity=".35" stroke-width="2" vector-effect="non-scaling-stroke"/>
+    <!-- nodes, as on the reference banner -->
+    <circle cx="36" cy="84" r="3.75" fill="#00ffaa"/>
+    <circle cx="152" cy="86" r="3.75" fill="#ff0088"/>
+    <circle cx="74" cy="190" r="3.75" fill="#aaff00"/>
+    <circle cx="130" cy="190" r="3.75" fill="#aaff00"/>
+  </g>
+  <text x="60" y="313" fill="#697d5d" font-family="'JetBrains Mono',ui-monospace,monospace" font-size="10" letter-spacing="3">BUILDING  /  LEARNING  /  TOGETHER</text>
+</svg>
