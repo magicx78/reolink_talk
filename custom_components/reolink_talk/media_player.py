@@ -17,7 +17,14 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_CHANNEL, CONF_REOLINK_ENTRY_IDS, DEFAULT_CHANNEL, DOMAIN
+from .const import (
+    CONF_CHANNEL,
+    CONF_REOLINK_ENTRY_IDS,
+    CONF_USE_GENERAL_VOLUME,
+    DEFAULT_CHANNEL,
+    DEFAULT_USE_GENERAL_VOLUME,
+    DOMAIN,
+)
 from .talk import (
     ffmpeg_to_pcm_s16le,
     fetch_bytes,
@@ -69,6 +76,7 @@ async def async_setup_entry(
         # be empty. Default to all loaded Reolink config entries.
         reolink_entry_ids = [e.entry_id for e in hass.config_entries.async_entries("reolink")]
     channel: int = int(entry.options.get(CONF_CHANNEL, DEFAULT_CHANNEL))
+    use_general_volume = bool(entry.options.get(CONF_USE_GENERAL_VOLUME, DEFAULT_USE_GENERAL_VOLUME))
 
     reolink_entries = {e.entry_id: e for e in hass.config_entries.async_entries("reolink")}
 
@@ -95,7 +103,9 @@ async def async_setup_entry(
             )
         except KeyError:
             continue
-        entities.append(ReolinkTalkPlayer(hass, reolink_entry_id, target, mp_name))
+        entities.append(
+            ReolinkTalkPlayer(hass, reolink_entry_id, target, mp_name, use_general_volume=use_general_volume)
+        )
 
     async_add_entities(entities, update_before_add=False)
 
@@ -118,8 +128,19 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
     # Some UI target pickers filter media_players to "speaker"-like devices.
     _attr_device_class = MediaPlayerDeviceClass.SPEAKER
 
-    def __init__(self, hass: HomeAssistant, reolink_entry_id: str, target: ReolinkTarget, mp_name: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        reolink_entry_id: str,
+        target: ReolinkTarget,
+        mp_name: str,
+        *,
+        use_general_volume: bool = DEFAULT_USE_GENERAL_VOLUME,
+    ) -> None:
         self.hass = hass
+        # Off: only the camera's talk volume (volume_speak) is used, never its
+        # general speaker volume, which may also set siren/alarm loudness.
+        self._volume_settings = ("volume_speak", "volume") if use_general_volume else ("volume_speak",)
         self._reolink_entry_id = reolink_entry_id
         self._target = target
         # Keep entity_id stable and automation-friendly by controlling the base name.
@@ -268,7 +289,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         if (data := getattr(entry, "runtime_data", None)) is None:
             return None
         api = data.host.api
-        for setting in ("volume_speak", "volume"):
+        for setting in self._volume_settings:
             if api.supported(self._target.channel, setting):
                 return api, setting
         return None

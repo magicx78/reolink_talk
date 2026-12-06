@@ -16,10 +16,10 @@ from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from custom_components.reolink_talk.media_player import ReolinkTalkPlayer, ReolinkTarget  # noqa: E402
 
 
-def _make_player(entry) -> ReolinkTalkPlayer:
+def _make_player(entry, *, use_general_volume=False) -> ReolinkTalkPlayer:
     target = ReolinkTarget("camera.invalid", None, None, 9000, "u", "p", "Camera", 2)
     hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda entry_id: entry))
-    player = ReolinkTalkPlayer(hass, "camera-entry", target, "Camera")
+    player = ReolinkTalkPlayer(hass, "camera-entry", target, "Camera", use_general_volume=use_general_volume)
     player.entity_id = "media_player.test"
     player.async_write_ha_state = lambda: None
     return player
@@ -44,17 +44,51 @@ def _make_entry(*capabilities, camera_volume=None):
 
 
 @pytest.mark.parametrize(
-    ("capabilities", "field"),
-    [(("volume", "volume_speak"), "volume_speak"), (("volume",), "volume")],
+    ("capabilities", "field", "use_general_volume"),
+    [
+        (("volume", "volume_speak"), "volume_speak", False),
+        (("volume", "volume_speak"), "volume_speak", True),
+        (("volume",), "volume", True),
+    ],
 )
-async def test_volume_uses_camera_with_no_additional_software_attenuation(capabilities, field):
+async def test_volume_uses_camera_with_no_additional_software_attenuation(capabilities, field, use_general_volume):
     entry, api = _make_entry(*capabilities)
-    player = _make_player(entry)
+    player = _make_player(entry, use_general_volume=use_general_volume)
 
     await player.async_set_volume_level(0.4)
 
     api.set_volume.assert_awaited_once_with(2, **{field: 40})
     assert player.volume_level == 0.4
+    assert player._software_volume() == 1
+
+
+async def test_general_volume_is_not_written_unless_the_option_is_on():
+    """Without a talk volume, the general speaker volume (which may also set
+    siren/alarm loudness) is left alone; software attenuation applies."""
+    entry, api = _make_entry("volume", camera_volume=30)
+    player = _make_player(entry)
+
+    await player.async_set_volume_level(0.4)
+
+    api.set_volume.assert_not_awaited()
+    assert player.volume_level == 0.4
+    assert player._software_volume() == 0.4
+
+
+async def test_general_volume_is_not_read_into_the_slider_unless_the_option_is_on():
+    entry, api = _make_entry("volume", camera_volume=30)
+    player = _make_player(entry)
+    player._probe_ability = AsyncMock()
+
+    await player.async_added_to_hass()
+    for update in (
+        api.baichuan.register_callback.call_args.args[1],
+        entry.runtime_data.device_coordinator.async_add_listener.call_args.args[0],
+    ):
+        update()
+
+    api.volume.assert_not_called()
+    assert player.volume_level == 1
     assert player._software_volume() == 1
 
 
@@ -82,12 +116,14 @@ async def test_volume_uses_software_if_camera_rejects_hardware_change():
 
 
 @pytest.mark.parametrize(
-    ("capabilities", "field", "initial"),
-    [(("volume", "volume_speak"), "volume_speak", 32), (("volume",), "volume", 0)],
+    ("capabilities", "field", "initial", "use_general_volume"),
+    [(("volume", "volume_speak"), "volume_speak", 32, False), (("volume",), "volume", 0, True)],
 )
-async def test_player_reads_camera_volume_at_startup_and_on_camera_updates(capabilities, field, initial):
+async def test_player_reads_camera_volume_at_startup_and_on_camera_updates(
+    capabilities, field, initial, use_general_volume
+):
     entry, api = _make_entry(*capabilities, camera_volume=initial)
-    player = _make_player(entry)
+    player = _make_player(entry, use_general_volume=use_general_volume)
     player._probe_ability = AsyncMock()
 
     await player.async_added_to_hass()
@@ -276,7 +312,7 @@ async def test_canceling_the_latest_slider_step_preserves_the_previous_pending_r
 async def test_camera_without_cached_speaker_field_does_not_fail_volume_binding():
     entry, api = _make_entry("volume")
     api.volume.side_effect = KeyError("volume")
-    player = _make_player(entry)
+    player = _make_player(entry, use_general_volume=True)
     player._bind_camera_volume()
 
     assert player.volume_level == 1

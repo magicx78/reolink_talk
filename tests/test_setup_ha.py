@@ -28,7 +28,12 @@ from homeassistant.helpers.event import async_track_state_change_event  # noqa: 
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
 
-from custom_components.reolink_talk.const import DOMAIN  # noqa: E402
+from custom_components.reolink_talk.const import (  # noqa: E402
+    CONF_CHANNEL,
+    CONF_REOLINK_ENTRY_IDS,
+    CONF_USE_GENERAL_VOLUME,
+    DOMAIN,
+)
 from custom_components.reolink_talk.talk import TalkAbility  # noqa: E402
 
 ENTITY_ID = "media_player.reolink_talk_ausfahrt"
@@ -113,6 +118,21 @@ async def test_options_flow_opens(hass: HomeAssistant, setup_integration):
     result = await hass.config_entries.options.async_init(setup_integration.entry_id)
     assert result["type"] == FlowResultType.FORM
     assert result["step_id"] == "init"
+
+
+async def test_options_flow_general_volume_switch_defaults_off_and_is_saved(hass: HomeAssistant, setup_integration):
+    result = await hass.config_entries.options.async_init(setup_integration.entry_id)
+    schema = result["data_schema"].schema
+    [key] = [k for k in schema if k == CONF_USE_GENERAL_VOLUME]
+    assert key.default() is False
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_REOLINK_ENTRY_IDS: [], CONF_CHANNEL: 0, CONF_USE_GENERAL_VOLUME: True},
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert setup_integration.options[CONF_USE_GENERAL_VOLUME] is True
 
 
 async def test_no_ha_deprecation_warnings(hass: HomeAssistant, setup_integration, caplog):
