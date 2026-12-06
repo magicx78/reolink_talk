@@ -1,7 +1,11 @@
 # reolink_talk aktualisieren und neu gestalten
 > Projekt auf aktuellen Stand bringen und das Design von ha-openwrt-router übernehmen.
 
-- [ ] Design aus ha-openwrt-router übernehmen: README, info.md, Banner, Icon, Logo  <!-- s1 -->
+- [x] Design aus ha-openwrt-router übernehmen: README, info.md, Banner, Icon, Logo  <!-- s1 -->
+  - Decided: The SVGs are the sources and the PNGs are the shipped files, rendered by brand/render.js with Playwright using the
+  - Decided: The product icon is a camera with voice waves in IoT OWL line style, with no owl mark — the reference has no owl mark
+  - Decided: The banner uses the reference format (1200×340, shipped at 2x as 2400×680) — so both projects' banners match.
+  - Decided: Icons and logos live in both custom_components/reolink_talk/brand/ and the component root — this mirrors the reference
 - [x] Technik aktualisieren: HA- und reolink-aio-Stand, Tests, Workflows, Changelog  <!-- s2 -->
   - Decided: Two test tracks, the lightweight job on the newest reolink-aio (0.23.2) and the Home Assistant job on what the newest
   - Decided: ruff pinned exactly (0.17.6) — a new ruff release can no longer break lint in CI unannounced

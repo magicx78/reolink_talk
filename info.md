@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/magicx78/reolink_talk/main/docs/banner.png" alt="Reolink Talk – your voice, your camera, your Home Assistant." width="100%">
+  <img src="docs/banner.png" alt="Reolink Talk – your voice, your camera, your Home Assistant." width="100%">
 </p>
 
 <p align="center">

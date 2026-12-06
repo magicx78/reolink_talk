@@ -10,6 +10,8 @@
 // fonts-dir defaults to the owl-brand copy in a sibling ha-openwrt-router checkout:
 //   ../ha-openwrt-router/custom_components/openwrt_router/frontend/owl-brand/fonts
 // needs: playwright with Chromium (require('playwright')).
+// The committed PNGs were then recompressed losslessly (Pillow, save(optimize=True); pixels
+// unchanged, about half the size). Do not palette-quantise them: the glow bands.
 'use strict';
 const fs = require('fs');
 const path = require('path');
