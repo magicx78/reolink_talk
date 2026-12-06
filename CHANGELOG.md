@@ -31,8 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - If the core Reolink integration's internals change shape, the volume falls
   back to software instead of breaking the entity.
-- A clip interrupting music no longer logs out the kept camera session; a
-  logout that gets cut short still completes, so no session is left open.
+- A clip interrupting music no longer logs out the kept camera session. A
+  dropped session is always logged out and its connection closed, even when
+  the logout or a login was cut short, so no session or socket is left open.
 - A clip download is limited to 50 MB and 60 s and can be aborted with
   stop/pause. Before, a live stream played as a clip (e.g. a radio station
   picked in the media browser) downloaded until Home Assistant's 5-minute

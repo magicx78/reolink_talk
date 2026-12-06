@@ -180,8 +180,9 @@ that download is limited to 50 MB and 60 s (stop/pause abort it).
 
 - A clip or announcement interrupts the music; the music resumes afterwards if
   it was playing.
-- Pause releases the camera's talk session but keeps the stream and its
-  position; play continues from there. Stop ends the music.
+- Pause releases the camera's talk session but keeps the stream open; play
+  continues where it paused, as long as the source keeps the connection open
+  (live radio may end the stream after a long pause). Stop ends the music.
 - Only `http://` and `https://` URLs stream this way. Errors are logged with
   the error type only, never the URL.
 
