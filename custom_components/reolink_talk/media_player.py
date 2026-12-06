@@ -229,14 +229,26 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         host, self._talk_host = self._talk_host, None
         if host is None:
             return
+
+        async def logout() -> None:
+            try:
+                async with asyncio.timeout(TALK_HOST_LOGOUT_TIMEOUT):
+                    await host.logout()
+            except Exception as err:  # best-effort cleanup, also covers the timeout
+                _LOGGER.debug("Logout of dropped talk session on %s failed: %s", self.entity_id, type(err).__name__)
+                # reolink_aio closes the connection only at the end of logout();
+                # a cut-short logout would leave the socket open.
+                self._close_talk_socket(host)
+
+        # The Host is no longer referenced: if the caller is cancelled now
+        # (a clip interrupting music, removal), the logout must still finish,
+        # or the session would stay logged in with nobody owning it.
+        task = asyncio.create_task(logout())
         try:
-            async with asyncio.timeout(TALK_HOST_LOGOUT_TIMEOUT):
-                await host.logout()
-        except Exception as err:  # best-effort cleanup, also covers the timeout
-            _LOGGER.debug("Logout of dropped talk session on %s failed: %s", self.entity_id, type(err).__name__)
-            # reolink_aio closes the connection only at the end of logout();
-            # a cut-short logout would leave the socket open.
-            self._close_talk_socket(host)
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
 
     def _close_talk_socket(self, host) -> None:
         """Close the Baichuan transport of a dropped Host (best effort, no wait)."""
@@ -480,7 +492,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             async with self._lock:
                 try:
                     ability = await self._probe_ability()
-                except BaseException:
+                except Exception:
+                    # Only real errors retire the Host. On cancellation it stays
+                    # owned by self._talk_host (logged out on removal), and a
+                    # refused re-login later gets one retry with a fresh Host.
                     await self._drop_talk_host()
                     raise
             if ability.audio_type.lower() != "adpcm":
@@ -541,7 +556,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                         try:
                             # A finite announcement may have retired the previous Host.
                             bc = (await self._logged_in_talk_host()).baichuan
-                        except BaseException:
+                        except Exception:
+                            # A clip interrupting this segment is no error: keep
+                            # the warm Host (see the probe above).
                             await self._drop_talk_host()
                             raise
                         try:

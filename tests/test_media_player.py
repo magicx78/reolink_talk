@@ -850,6 +850,43 @@ async def test_media_stop_aborts_clip_ends_music_and_queued_clip_still_plays(mon
     assert rig.player.state == MediaPlayerState.IDLE
 
 
+async def test_clip_interrupting_music_keeps_the_warm_host(monkeypatch):
+    """A clip cancels the music segment while it logs in; that is not an
+    error, so the warm Host is kept (not logged out)."""
+    rig = MusicRig(monkeypatch)
+    player = rig.player
+    await rig.start_music()
+    host = player._talk_host
+    original_login = player._logged_in_talk_host
+    gate = asyncio.Event()
+    waiting = asyncio.Event()
+
+    async def segment_login_waits():
+        if player._cancel_playback is None:  # the music segment, not a clip
+            waiting.set()
+            await gate.wait()
+        return await original_login()
+
+    player._logged_in_talk_host = segment_login_waits
+    rig.clip_release.set()  # clip one ends at once; music restarts its segment
+    await asyncio.wait_for(player.async_play_media("music", "clip one"), timeout=2)
+    await asyncio.wait_for(waiting.wait(), timeout=2)
+
+    rig.clip_release = asyncio.Event()
+    rig.clip_started.clear()
+    clip = asyncio.create_task(player.async_play_media("music", "clip two"))
+    await asyncio.wait_for(rig.clip_started.wait(), timeout=2)
+
+    assert host.logout_calls == 0
+    assert player._talk_host is host
+    gate.set()
+    rig.clip_release.set()
+    await asyncio.wait_for(clip, timeout=2)
+    await player.async_will_remove_from_hass()
+    assert rig.unowned_logged_in_hosts() == []
+    assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+
+
 async def test_cancelled_music_task_leaves_no_unowned_session(monkeypatch):
     """A genuine cancellation (e.g. Home Assistant stopping) mid-login."""
     rig = MusicRig(monkeypatch)
@@ -878,6 +915,25 @@ async def test_removal_during_music_closes_stream_and_logs_out(monkeypatch):
     assert rig.player._music is None
     assert [h.logout_calls for h in FakeHost.instances] == [1]
     assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+
+
+async def test_cancelling_a_drop_mid_logout_still_logs_out():
+    """Otherwise the dropped Host would stay logged in with nobody owning it."""
+    player = _make_player()
+    host = player._talk_host = FakeHost()
+    host.baichuan.logged_in = True
+    FakeHost.logout_gate = asyncio.Event()
+
+    drop = asyncio.create_task(player._drop_talk_host())
+    await asyncio.sleep(0)
+    drop.cancel()
+    await asyncio.sleep(0)
+    FakeHost.logout_gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await drop
+
+    assert player._talk_host is None
+    assert not host.baichuan.logged_in
 
 
 async def test_music_failure_logs_error_class_only(monkeypatch, caplog):
