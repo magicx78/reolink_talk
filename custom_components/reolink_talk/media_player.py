@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
@@ -352,6 +353,18 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
     @callback
     def _sync_camera_volume(self, *, confirmed_write: bool = False) -> None:
+        """Read the camera's volume into the slider; never raises.
+
+        Also registered as a reolink_aio push callback, which reolink_aio calls
+        without try/except: an error here would skip the core integration's own
+        callbacks for that push.
+        """
+        try:
+            self._sync_camera_volume_unguarded(confirmed_write=confirmed_write)
+        except Exception as err:
+            _LOGGER.debug("Camera volume sync on %s failed (%s)", self.entity_id, type(err).__name__)
+
+    def _sync_camera_volume_unguarded(self, *, confirmed_write: bool) -> None:
         if (control := self._camera_volume_control()) is None:
             return
         api, setting = control
@@ -363,6 +376,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             return
         if camera_volume is None or (not confirmed_write and camera_volume == self._last_camera_volume):
             return
+        if isinstance(camera_volume, bool) or not isinstance(camera_volume, (int, float)):
+            raise TypeError("camera volume is not a number")
+        if not math.isfinite(camera_volume):
+            raise ValueError("camera volume is not finite")
+        camera_volume = max(0, min(100, camera_volume))
         self._last_camera_volume = camera_volume
         self._hardware_volume_active = True
         self._level_from_camera = True

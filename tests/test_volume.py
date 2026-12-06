@@ -351,3 +351,19 @@ async def test_unbind_does_not_turn_the_camera_level_into_software_gain():
     player._bind_camera_volume()
     assert player.volume_level == 0.3
     assert player._software_volume() == 1
+
+
+@pytest.mark.parametrize("bad_value", ["loud", object(), float("nan")])
+async def test_camera_push_callback_never_raises(bad_value, caplog):
+    """reolink_aio calls push callbacks without try/except: an error here would
+    skip the core integration's own callbacks for that push."""
+    entry, api = _make_entry("volume_speak", camera_volume=30)
+    player = _make_player(entry)
+    player._bind_camera_volume()
+    push_update = api.baichuan.register_callback.call_args.args[1]
+
+    api.volume_speak.return_value = bad_value
+    push_update()  # must not raise
+
+    assert player.volume_level == 0.3
+    assert "loud" not in caplog.text
