@@ -9,13 +9,18 @@ passing the Extension XML as str to Baichuan._aes_encrypt).
 from __future__ import annotations
 
 import asyncio
+import struct
+
+import pytest
 
 from reolink_aio.baichuan import util as bc_util
 
+from custom_components.reolink_talk import talk
 from custom_components.reolink_talk.talk import (
     BC_MESSAGE_CLASS_1464,
     TalkAbility,
     bcmedia_adpcm_packet,
+    ima_adpcm_encode_dvi_blocks,
     send_talk_binary,
     talk_binary_payload,
     talk_playback,
@@ -190,7 +195,7 @@ async def test_talk_playback_aborts_on_cancel(bc_modern):
 
     bc_modern._connection.send_without_wait = send_then_cancel
 
-    adpcm = b"\x00" * (BLOCK * 24)  # 24 blocks -> 6 payloads
+    adpcm = b"\x00" * (BLOCK * 24)
     await talk_playback(bc_modern, 0, adpcm, ABILITY, block_align=BLOCK, cancel=cancel)
 
     assert len(bc_modern._connection.sent_without_wait) == 1  # aborted after the first payload
@@ -199,7 +204,7 @@ async def test_talk_playback_aborts_on_cancel(bc_modern):
 
 
 async def test_talk_playback_streams_all_payloads_without_cancel(bc_modern):
-    adpcm = b"\x00" * (BLOCK * 8)  # 8 blocks -> 2 payloads
+    adpcm = b"\x00" * (BLOCK * 2)
     await talk_playback(bc_modern, 0, adpcm, ABILITY, block_align=BLOCK)
 
     assert len(bc_modern._connection.sent_without_wait) == 2
@@ -229,7 +234,7 @@ def test_talk_binary_payload_grouping():
     assert [count for _, count in payloads] == [4, 4, 1]
     for payload, count in payloads:
         assert isinstance(payload, bytes)
-        # each block is wrapped: 12-byte BcMedia header + block (+ padding to 8)
+        # Each block is wrapped with its own 12-byte header.
         expected_packet = len(bcmedia_adpcm_packet(adpcm[:full_block_size]))
         assert len(payload) == expected_packet * count
 
@@ -239,3 +244,46 @@ def test_talk_binary_payload_drops_incomplete_trailing_block():
     adpcm = b"\x01" * (full_block_size * 2 + 3)  # 2 full blocks + 3 stray bytes
     payloads = talk_binary_payload(adpcm, full_block_size)
     assert [count for _, count in payloads] == [2]
+
+
+def test_adpcm_talk_blocks_pack_high_nibble_first_and_carry_state():
+    pcm = struct.pack("<10h", 1000, -1000, 500, -500, 100, -100, 50, -50, 1000, -1000)
+    encoded = ima_adpcm_encode_dvi_blocks(pcm, full_block_size=8)
+
+    # The second header carries predictor -67 and step index 31 from block one.
+    # Its remaining samples are encoded as silence to fill the final block.
+    assert encoded == bytes.fromhex("000000007f7f4b3b bdff1f007f280808")
+
+
+def test_bcmedia_adpcm_frame_matches_official_gateway():
+    block = bytes(BLOCK)
+    assert bcmedia_adpcm_packet(block) == bytes.fromhex("303177620802080200010200") + block
+
+
+async def test_talk_playback_sends_each_block_on_schedule(bc_modern, monkeypatch):
+    now = 0.0
+    send_times = []
+    payloads = []
+
+    async def send(bc, channel, payload, *, enc_type):
+        nonlocal now
+        send_times.append(now)
+        payloads.append(payload)
+        now += 0.010
+
+    async def sleep(delay):
+        nonlocal now
+        now += delay
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: now)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(talk, "send_talk_binary", send)
+
+    block = bytes(BLOCK)
+    await talk_playback(bc_modern, 0, block * 3, ABILITY)
+
+    frame_duration = 1024 / 16000
+    assert send_times == pytest.approx([0, frame_duration, 2 * frame_duration])
+    assert now == pytest.approx(3 * frame_duration)
+    assert payloads == [bcmedia_adpcm_packet(block)] * 3
+    assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201, 11]
