@@ -5,6 +5,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **HTTP(S) music streaming.** `play_media` with `media_content_type: music`
+  and `enqueue: replace` (as sent by Music Assistant) streams through FFmpeg in
+  the background with pause/resume. ([#13](https://github.com/magicx78/reolink_talk/pull/13)
+  by @inventor7777)
+- **Camera volume with two-way sync.** The volume slider sets the camera's
+  Talk & Reply volume and follows changes made elsewhere; without it, software
+  volume as before. (#13 by @inventor7777)
+- Option **"Use the camera's general speaker volume when it has no talk
+  volume"** (off by default): only then does the slider use the general
+  speaker volume, which may also change siren and alarm loudness. Option
+  changes now apply without a restart (Home Assistant 2025.8+).
+
+### Changed
+
+- `media_stop` also ends music; `media_pause` aborts a running clip and pauses
+  music. A clip interrupts music, which resumes afterwards. (#13 by
+  @inventor7777)
+- Music gets the same 0.8 s tail before the talk session closes as clips
+  (0.4.1).
+
+### Fixed
+
+- If the core Reolink integration's internals change shape, the volume falls
+  back to software instead of breaking the entity.
+- A clip interrupting music no longer logs out the kept camera session; a
+  logout that gets cut short still completes, so no session is left open.
+
 ## [0.4.1] - 2026-12-06
 
 ### Fixed
