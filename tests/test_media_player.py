@@ -126,6 +126,7 @@ def _make_player(media_dirs=None) -> ReolinkTalkPlayer:
     hass = SimpleNamespace(
         config=SimpleNamespace(media_dirs=media_dirs or {}),
         async_add_executor_job=run_in_executor,
+        config_entries=SimpleNamespace(async_get_entry=lambda entry_id: None),
     )
     player = ReolinkTalkPlayer(hass, "entry", TARGET, "Reolink Talk Test")
     player.entity_id = "media_player.reolink_talk_test"
@@ -171,15 +172,16 @@ def _gated_play_bytes(player, log):
     return gates
 
 
-async def test_second_play_waits_for_running_announcement():
+@pytest.mark.parametrize("media_id", ["file", "https://example.test/chime.mp3"])
+async def test_second_play_waits_for_running_announcement(media_id):
     player = _make_player()
     _stub_resolve(player)
     log: list[tuple] = []
     gates = _gated_play_bytes(player, log)
 
-    first = asyncio.create_task(player.async_play_media("music", "first"))
+    first = asyncio.create_task(player.async_play_media("music", media_id))
     await _until(lambda: log == [("start", 1)])
-    second = asyncio.create_task(player.async_play_media("music", "second"))
+    second = asyncio.create_task(player.async_play_media("music", media_id))
     for _ in range(20):
         await asyncio.sleep(0)
 

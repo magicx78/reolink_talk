@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from collections.abc import Callable
+from contextlib import aclosing
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from homeassistant.components.media_player import (
     MediaPlayerDeviceClass,
@@ -10,12 +13,20 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
     MediaPlayerState,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_CHANNEL, CONF_REOLINK_ENTRY_IDS, DEFAULT_CHANNEL, DOMAIN
-from .talk import ffmpeg_to_pcm_s16le, fetch_bytes, ima_adpcm_encode_dvi_blocks, parse_talk_ability, talk_playback
+from .talk import (
+    ffmpeg_to_pcm_s16le,
+    fetch_bytes,
+    ima_adpcm_encode_dvi_blocks,
+    parse_talk_ability,
+    stream_adpcm,
+    stream_pcm,
+    talk_playback,
+)
 from .util import local_media_candidates, read_first_file
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,6 +49,15 @@ class ReolinkTarget:
     password: str
     title: str
     channel: int
+
+
+@dataclass
+class _MusicPlayback:
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+    segment: asyncio.Task[None] | None = None
+    paused: bool = False
+    started: bool = False
 
 
 async def async_setup_entry(
@@ -83,10 +103,6 @@ async def async_setup_entry(
 class ReolinkTalkPlayer(MediaPlayerEntity):
     # Add BROWSE_MEDIA because some frontend pickers filter to "browsable"
     # players even though we only need PLAY_MEDIA for TTS/MP3 playback.
-    # STOP/PAUSE let a running announcement be aborted. PLAY is advertised too
-    # (as a no-op): media player cards call media_play_pause unconditionally,
-    # and HA only accepts that service when PLAY *and* PAUSE are supported
-    # (required_features check: features & (PLAY | PAUSE) == PLAY | PAUSE).
     _attr_supported_features = (
         MediaPlayerEntityFeature.PLAY_MEDIA
         | MediaPlayerEntityFeature.VOLUME_SET
@@ -112,9 +128,18 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._attr_unique_id = f"{DOMAIN}:{reolink_entry_id}:{target.channel}"
         self._attr_volume_level = 1.0
         self._lock = asyncio.Lock()
+        self._volume_lock = asyncio.Lock()
+        self._hardware_volume_active = False
+        self._last_camera_volume: int | None = None
+        self._settled_volume = 1.0
+        self._volume_requests: dict[object, float] = {}
+        self._unsubscribe_camera_volume: Callable[[], None] | None = None
         self._last_ability = None
         # Set while an announcement is streaming; setting it aborts playback.
         self._cancel_playback: asyncio.Event | None = None
+        self._music: _MusicPlayback | None = None
+        self._music_tasks: set[asyncio.Task[None]] = set()
+        self._pending_clips = 0
         # Keep the Baichuan connection warm after the startup capability probe.
         # Creating and logging into a new Host for every short announcement was
         # a significant part of the audible start delay.
@@ -123,6 +148,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._removed = False
 
     async def async_added_to_hass(self) -> None:
+        if (entry := self.hass.config_entries.async_get_entry(self._reolink_entry_id)) is not None:
+            self.async_on_remove(entry.async_on_state_change(self._bind_camera_volume))
+            self.async_on_remove(self._unbind_camera_volume)
+            self._bind_camera_volume()
+
         # Lightweight, best-effort probe to decide if the camera supports talk.
         # We keep the entity available even if the probe fails (camera offline),
         # but if the camera explicitly reports a non-ADPCM talk type, we mark it
@@ -144,11 +174,13 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         again on a new connection that nobody owns.
         """
         self._removed = True
+        self._stop_music()
         if self._cancel_playback is not None:
             self._cancel_playback.set()
         locked = False
         try:
             async with asyncio.timeout(REMOVAL_LOCK_TIMEOUT):
+                await self._wait_for_music_stop()
                 await self._lock.acquire()
             locked = True
         except TimeoutError:
@@ -197,99 +229,348 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         # in the media browser for this player.
         return await media_source.async_browse_media(self.hass, media_content_id)
 
+    @callback
+    def _unbind_camera_volume(self) -> None:
+        if self._unsubscribe_camera_volume is not None:
+            self._unsubscribe_camera_volume()
+            self._unsubscribe_camera_volume = None
+        self._last_camera_volume = None
+        self._hardware_volume_active = False
+
+    @callback
+    def _bind_camera_volume(self) -> None:
+        self._unbind_camera_volume()
+        entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+        if entry is None or entry.state is not ConfigEntryState.LOADED:
+            return
+        if (data := getattr(entry, "runtime_data", None)) is None:
+            return
+        host = data.host
+        channel = self._target.channel
+        callback_id = f"{self._attr_unique_id}:volume"
+        host.async_register_update_cmd("GetAudioCfg", channel)
+        host.api.baichuan.register_callback(callback_id, self._sync_camera_volume, 264, channel)
+        unsubscribe_updates = data.device_coordinator.async_add_listener(self._sync_camera_volume)
+
+        @callback
+        def unsubscribe() -> None:
+            unsubscribe_updates()
+            host.api.baichuan.unregister_callback(callback_id)
+            host.async_unregister_update_cmd("GetAudioCfg", channel)
+
+        self._unsubscribe_camera_volume = unsubscribe
+        self._sync_camera_volume()
+
+    def _camera_volume_control(self):
+        entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+        if entry is None or entry.state is not ConfigEntryState.LOADED:
+            return None
+        if (data := getattr(entry, "runtime_data", None)) is None:
+            return None
+        api = data.host.api
+        for setting in ("volume_speak", "volume"):
+            if api.supported(self._target.channel, setting):
+                return api, setting
+        return None
+
+    @callback
+    def _publish_volume(self) -> None:
+        # Show the latest pending request without losing the settled value.
+        volume = next(reversed(self._volume_requests.values()), self._settled_volume)
+        if self._attr_volume_level != volume:
+            self._attr_volume_level = volume
+            self.async_write_ha_state()
+
+    @callback
+    def _sync_camera_volume(self, *, confirmed_write: bool = False) -> None:
+        if (control := self._camera_volume_control()) is None:
+            return
+        api, setting = control
+        try:
+            camera_volume = getattr(api, setting)(self._target.channel)
+        except KeyError:
+            # Some firmware advertises an audio config without a speaker volume.
+            return
+        if camera_volume is None or (not confirmed_write and camera_volume == self._last_camera_volume):
+            return
+        self._last_camera_volume = camera_volume
+        self._hardware_volume_active = True
+        self._settled_volume = camera_volume / 100
+        self._publish_volume()
+
     async def async_set_volume_level(self, volume: float) -> None:
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
-        from reolink_aio.api import Host
-        from reolink_aio.exceptions import InvalidParameterError, NotSupportedError, ReolinkError
+        from reolink_aio.exceptions import ReolinkError
 
         volume = max(0.0, min(1.0, float(volume)))
-        self._attr_volume_level = volume
-        self.async_write_ha_state()
+        request = object()
+        self._volume_requests[request] = volume
+        self._publish_volume()
 
-        # Best-effort: some models expose "speak volume" control via the Reolink API,
-        # others do not. Regardless, we still keep a software volume (used during
-        # ffmpeg transcoding) so the slider always works.
-        vol_0_100 = int(round(volume * 100))
+        try:
+            async with self._volume_lock:
+                # Skip slider steps superseded by a still-pending request.
+                if next(reversed(self._volume_requests)) is not request:
+                    return
+                if (control := self._camera_volume_control()) is None:
+                    self._hardware_volume_active = False
+                    self._settled_volume = volume
+                    return
 
-        async with self._lock:
-            host = Host(
-                host=self._target.host,
-                username=self._target.username,
-                password=self._target.password,
-                port=self._target.http_port,
-                use_https=self._target.use_https,
-                bc_port=self._target.port,
-                aiohttp_get_session_callback=lambda: async_get_clientsession(self.hass),
-            )
-            try:
+                api, setting = control
+                error = None
                 try:
-                    await host.login()
-                    await host.set_volume(self._target.channel, volume_speak=vol_0_100)
-                except (NotSupportedError, InvalidParameterError, ReolinkError):
-                    # Do not fail the service call; software volume still applies.
-                    # This also covers a failed HTTP login (Baichuan-only cameras).
+                    await api.set_volume(self._target.channel, **{setting: round(volume * 100)})
+                except (ReolinkError, TimeoutError) as err:
+                    error = err
+
+                # A reload can replace the native client during the write.
+                if self._camera_volume_control() != control:
+                    return
+                self._settled_volume = volume
+                self._hardware_volume_active = error is None
+                if error is None:
+                    self._sync_camera_volume(confirmed_write=True)
+                else:
                     _LOGGER.debug(
-                        "Camera does not support volume_speak control (%s); using software volume only",
+                        "Camera volume update failed on %s (%s); using software volume",
                         self.entity_id,
+                        type(error).__name__,
                     )
-            finally:
-                try:
-                    await host.logout()
-                except Exception:  # best-effort
-                    pass
+        finally:
+            del self._volume_requests[request]
+            self._publish_volume()
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
-        """Play an announcement and return after its realtime stream completes.
+        """Replace streaming music explicitly, or queue a finite clip."""
+        if self._removed:
+            return
+        if (
+            media_type == "music"
+            and kwargs.get("enqueue") == "replace"
+            and not kwargs.get("announce")
+            and urlsplit(media_id).scheme in ("http", "https")
+        ):
+            self._stop_music()
+            music = self._music = _MusicPlayback()
+            self._update_music()
+            task = music.task = self.hass.async_create_background_task(
+                self._play_http_stream(media_id, music), f"{self.entity_id} stream", eager_start=False
+            )
+            self._music_tasks.add(task)
+            task.add_done_callback(self._music_tasks.discard)
+            return
 
-        A second call waits for the running announcement to finish (the lock
-        queues it); only media_stop/media_pause abort a running one.
-        """
-        async with self._lock:
-            if self._removed:
-                _LOGGER.debug("play_media on removed %s ignored", self.entity_id)
-                return
-            cancel = asyncio.Event()
-            self._cancel_playback = cancel
-            try:
-                self._attr_state = MediaPlayerState.PLAYING
-                self.async_write_ha_state()
-                media_bytes = await self._resolve_media_bytes(media_type, media_id)
-                if not cancel.is_set():
-                    await self._play_bytes_or_drop_host(media_bytes, cancel=cancel)
-            except Exception:
-                # No media_id here: TTS/media URLs can carry auth tokens.
-                _LOGGER.exception("play_media failed for %s", self.entity_id)
-                raise
-            finally:
-                if self._cancel_playback is cancel:
+        self._pending_clips += 1
+        self._update_music()
+        try:
+            async with self._lock:
+                if self._removed:
+                    return
+                cancel = self._cancel_playback = asyncio.Event()
+                self._publish_playback_state()
+                try:
+                    media_bytes = await self._resolve_media_bytes(media_type, media_id)
+                    if not cancel.is_set():
+                        await self._play_bytes_or_drop_host(media_bytes, cancel=cancel)
+                except Exception:
+                    # Media IDs can carry auth tokens.
+                    _LOGGER.exception("play_media failed for %s", self.entity_id)
+                    raise
+                finally:
                     self._cancel_playback = None
-                    self._attr_state = MediaPlayerState.IDLE
-                    self.async_write_ha_state()
+        finally:
+            self._pending_clips -= 1
+            self._update_music()
+
+    def _update_music(self) -> None:
+        if (music := self._music) is not None:
+            if music.paused or self._pending_clips:
+                music.ready.clear()
+                self._interrupt_segment(music)
+            else:
+                music.ready.set()
+        self._publish_playback_state()
+
+    @staticmethod
+    def _interrupt_segment(music: _MusicPlayback) -> None:
+        if (segment := music.segment) is not None and not segment.done() and not segment.cancelling():
+            segment.cancel()
+
+    def _stop_music(self) -> None:
+        music, self._music = self._music, None
+        if music is None:
+            return
+        if music.segment is not None:
+            self._interrupt_segment(music)
+        elif music.task is not None and not music.task.done():
+            music.task.cancel()
+
+    def _publish_playback_state(self) -> None:
+        music = self._music
+        if music is not None and music.paused:
+            state = MediaPlayerState.PAUSED
+        elif self._cancel_playback is not None:
+            state = MediaPlayerState.PLAYING
+        elif music is None:
+            state = MediaPlayerState.IDLE
+        elif music.started:
+            state = MediaPlayerState.PLAYING
+        else:
+            state = MediaPlayerState.BUFFERING
+        if state != self._attr_state:
+            self._attr_state = state
+            self.async_write_ha_state()
+
+    async def _play_http_stream(self, url: str, music: _MusicPlayback) -> None:
+        from homeassistant.components.media_player import async_process_play_media_url
+
+        try:
+            await music.ready.wait()
+            async with self._lock:
+                try:
+                    ability = await self._probe_ability()
+                except BaseException:
+                    await self._drop_talk_host()
+                    raise
+            if ability.audio_type.lower() != "adpcm":
+                raise RuntimeError(f"Unsupported Reolink talk audioType={ability.audio_type}")
+            block_size = (ability.length_per_encoder // 2) + 4
+            async with (
+                stream_pcm(
+                    self.hass,
+                    async_process_play_media_url(self.hass, url),
+                    sample_rate=ability.sample_rate,
+                ) as pcm,
+                aclosing(
+                    stream_adpcm(
+                        pcm,
+                        full_block_size=block_size,
+                        sample_rate=ability.sample_rate,
+                        get_volume=self._software_volume,
+                    )
+                ) as blocks,
+            ):
+                # Shield the one in-flight read so a camera interruption preserves
+                # the decoder and the next unsent block.
+                pending: asyncio.Task[bytes | None] | None = None
+                sent_audio = False
+                sending_audio = False
+
+                async def peek():
+                    nonlocal pending
+                    if pending is None:
+                        pending = asyncio.create_task(anext(blocks, None))
+                    return await asyncio.shield(pending)
+
+                async def audio_blocks():
+                    nonlocal sending_audio
+                    sending_audio = False
+                    if sent_audio:
+                        warmup_blocks = (ability.sample_rate + 5 * ability.length_per_encoder - 1) // (
+                            5 * ability.length_per_encoder
+                        )
+                        for _ in range(warmup_blocks):
+                            yield bytes(block_size)
+                    sending_audio = True
+                    while (block := await peek()) is not None:
+                        yield block
+
+                def block_sent():
+                    nonlocal pending, sent_audio
+                    if sending_audio:
+                        sent_audio = True
+                        pending = None
+                    music.started = True
+                    self._publish_playback_state()
+
+                async def play_segment():
+                    if await peek() is None:
+                        return
+                    async with self._lock:
+                        try:
+                            # A finite announcement may have retired the previous Host.
+                            bc = (await self._logged_in_talk_host()).baichuan
+                        except BaseException:
+                            await self._drop_talk_host()
+                            raise
+                        try:
+                            await talk_playback(
+                                bc,
+                                self._target.channel,
+                                audio_blocks(),
+                                ability,
+                                block_align=block_size,
+                                on_block_sent=block_sent,
+                            )
+                        except Exception:
+                            await self._drop_talk_host()
+                            raise
+
+                try:
+                    while self._music is music:
+                        await music.ready.wait()
+                        if self._music is not music:
+                            break
+                        if not music.ready.is_set():
+                            continue
+                        music.segment = asyncio.create_task(play_segment())
+                        try:
+                            await music.segment
+                            break
+                        except asyncio.CancelledError:
+                            if self._music is not music or asyncio.current_task().cancelling():
+                                raise
+                        finally:
+                            music.segment = None
+                    if self._music is not music:
+                        raise asyncio.CancelledError
+                finally:
+                    if pending is not None:
+                        pending.cancel()
+                        await asyncio.gather(pending, return_exceptions=True)
+        except Exception as err:
+            # Request exceptions can include the stream URL and its credentials.
+            _LOGGER.warning("Music stream failed on %s (%s)", self.entity_id, type(err).__name__)
+        finally:
+            if self._music is music:
+                self._music = None
+                self._publish_playback_state()
 
     async def async_media_stop(self) -> None:
-        """Abort a running announcement.
+        """Forget the music session and abort any currently playing clip."""
+        self._stop_music()
+        if self._cancel_playback is not None:
+            self._cancel_playback.set()
+        self._publish_playback_state()
+        await self._wait_for_music_stop()
 
-        Deliberately does not take self._lock: async_play_media holds it for
-        the whole announcement, so waiting for it here would deadlock.
-        """
-        cancel = self._cancel_playback
-        if cancel is None:
-            _LOGGER.debug("media_stop: nothing playing on %s", self.entity_id)
-            return
-        _LOGGER.debug("media_stop: aborting announcement on %s", self.entity_id)
-        cancel.set()
+    async def _wait_for_music_stop(self) -> None:
+        if self._music_tasks:
+            await asyncio.shield(asyncio.gather(*self._music_tasks, return_exceptions=True))
 
     async def async_media_pause(self) -> None:
-        """Pause is not meaningful for a live talk stream; abort instead."""
-        await self.async_media_stop()
+        """Release the camera while retaining the music decoder."""
+        if (music := self._music) is None:
+            await self.async_media_stop()
+            return
+        segment = music.segment
+        music.paused = True
+        music.started = False
+        self._update_music()
+        if segment is not None:
+            await asyncio.shield(asyncio.gather(segment, return_exceptions=True))
 
     async def async_media_play(self) -> None:
-        """No-op: this player only speaks what play_media/TTS hands it.
+        """Continue a paused music session, if any."""
+        if (music := self._music) is not None and music.paused:
+            music.paused = False
+            self._update_music()
 
-        PLAY must be advertised for HA to accept media_play_pause at all, so
-        pressing play while idle lands here and must be a harmless no-op.
-        """
-        _LOGGER.debug("media_play on %s: nothing to resume, ignoring", self.entity_id)
+    async def async_media_play_pause(self) -> None:
+        if (music := self._music) is not None and not music.paused:
+            await self.async_media_pause()
+        else:
+            await super().async_media_play_pause()
 
     async def _resolve_media_bytes(self, media_type: str, media_id: str) -> bytes:
         """Return media bytes for play_media.
@@ -379,6 +660,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             await host.baichuan.login()
         return host
 
+    def _software_volume(self) -> float:
+        if self._hardware_volume_active or self._attr_volume_level is None:
+            return 1.0
+        return float(self._attr_volume_level)
+
     async def _play_bytes(
         self,
         media_bytes: bytes,
@@ -407,7 +693,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             media_bytes,
             sample_rate=ability.sample_rate,
             # 0 is a valid slider position (silence), only None means unset.
-            volume=1.0 if self._attr_volume_level is None else float(self._attr_volume_level),
+            volume=self._software_volume(),
         )
         _LOGGER.debug(
             "ffmpeg -> PCM s16le ok: %d bytes (sample_rate=%d)",
@@ -425,6 +711,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             full_block_size,
             len(adpcm_bytes) // full_block_size if full_block_size else 0,
         )
+
+        if cancel is not None and cancel.is_set():
+            return
 
         # 3) Send over Baichuan talk (cmd 201/202/11)
         await talk_playback(
