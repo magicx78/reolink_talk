@@ -649,3 +649,95 @@ async def test_resolve_reads_old_and_new_local_media_paths(tmp_path):
     assert await player._resolve_media_bytes("music", LOCAL + "local/door.mp3") == b"DOOR"
     with pytest.raises(ValueError, match="Invalid media path"):
         await player._resolve_media_bytes("music", LOCAL + "../door.mp3")
+
+
+# --- core Reolink internals missing or shaped differently -------------------
+
+
+def _odd_camera_entries():
+    from unittest.mock import Mock
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    def entry(runtime_data, **extra):
+        values = {"state": ConfigEntryState.LOADED, "runtime_data": runtime_data}
+        values.setdefault("async_on_state_change", Mock(return_value=Mock()))
+        values.update(extra)
+        return SimpleNamespace(**values)
+
+    def api(**overrides):
+        values = {
+            "supported": lambda channel, setting: True,
+            "volume_speak": lambda channel: 40,
+            "set_volume": Mock(side_effect=AttributeError("set_volume")),
+            "baichuan": SimpleNamespace(register_callback=Mock(), unregister_callback=Mock()),
+        }
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    def host(api_value, **overrides):
+        values = {"api": api_value, "async_register_update_cmd": Mock(), "async_unregister_update_cmd": Mock()}
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    coordinator = SimpleNamespace(async_add_listener=Mock(return_value=Mock()))
+    return {
+        "runtime_data without host": entry(object()),
+        "host without api": entry(SimpleNamespace(host=SimpleNamespace(), device_coordinator=coordinator)),
+        "no device_coordinator": entry(SimpleNamespace(host=host(api()))),
+        "supported() has another signature": entry(
+            SimpleNamespace(host=host(api(supported=lambda channel: True)), device_coordinator=coordinator)
+        ),
+        "baichuan without register_callback": entry(
+            SimpleNamespace(host=host(api(baichuan=SimpleNamespace())), device_coordinator=coordinator)
+        ),
+        "volume reader raises TypeError": entry(
+            SimpleNamespace(
+                host=host(api(volume_speak=Mock(side_effect=TypeError("x")))), device_coordinator=coordinator
+            )
+        ),
+        "config entry without async_on_state_change": SimpleNamespace(state=entry(None).state, runtime_data=None),
+    }
+
+
+@pytest.mark.parametrize("case", list(_odd_camera_entries()))
+async def test_odd_core_reolink_internals_fall_back_to_software_volume(case, talk_calls):
+    camera_entry = _odd_camera_entries()[case]
+    player = _make_player()
+    player.hass.config_entries = SimpleNamespace(async_get_entry=lambda entry_id: camera_entry)
+    _stub_resolve(player)
+
+    await player.async_added_to_hass()  # entity is added, no exception
+    await player.async_set_volume_level(0.3)
+    await player.async_play_media("music", "clip")
+
+    assert player.volume_level == pytest.approx(0.3)
+    assert player._software_volume() == pytest.approx(0.3)
+    assert len(talk_calls) == 1
+    player._unbind_camera_volume()  # unbind is safe as well
+
+
+async def test_partial_bind_is_undone_and_unbind_errors_are_swallowed():
+    from unittest.mock import Mock
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    unregister_update_cmd = Mock()
+    host = SimpleNamespace(
+        api=SimpleNamespace(baichuan=SimpleNamespace()),  # register_callback missing
+        async_register_update_cmd=Mock(),
+        async_unregister_update_cmd=unregister_update_cmd,
+    )
+    camera_entry = SimpleNamespace(
+        state=ConfigEntryState.LOADED,
+        runtime_data=SimpleNamespace(host=host, device_coordinator=SimpleNamespace()),
+    )
+    player = _make_player()
+    player.hass.config_entries = SimpleNamespace(async_get_entry=lambda entry_id: camera_entry)
+
+    player._bind_camera_volume()
+    unregister_update_cmd.assert_called_once_with("GetAudioCfg", 0)
+
+    player._unsubscribe_camera_volume = Mock(side_effect=AttributeError("gone"))
+    player._unbind_camera_volume()
+    assert player._unsubscribe_camera_volume is None

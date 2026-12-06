@@ -44,6 +44,10 @@ TALK_HOST_LOGOUT_TIMEOUT = 5.0
 # Upper bound for entity removal waiting on a running announcement to close
 # its talk session (which may itself drop the Host, see above).
 REMOVAL_LOCK_TIMEOUT = TALK_HOST_LOGOUT_TIMEOUT + 5.0
+# What reaching into the core Reolink integration's internals (runtime_data,
+# its host/coordinator and reolink_aio client) raises when they change shape.
+# Hardware volume is then skipped and the software volume used instead.
+_INTERNAL_ERRORS = (AttributeError, KeyError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -170,8 +174,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
     async def async_added_to_hass(self) -> None:
         if (entry := self.hass.config_entries.async_get_entry(self._reolink_entry_id)) is not None:
-            self.async_on_remove(entry.async_on_state_change(self._bind_camera_volume))
             self.async_on_remove(self._unbind_camera_volume)
+            try:
+                self.async_on_remove(entry.async_on_state_change(self._bind_camera_volume))
+            except _INTERNAL_ERRORS as err:
+                _LOGGER.debug("Camera volume sync unavailable on %s (%s)", self.entity_id, type(err).__name__)
             self._bind_camera_volume()
 
         # Lightweight, best-effort probe to decide if the camera supports talk.
@@ -252,11 +259,22 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
     @callback
     def _unbind_camera_volume(self) -> None:
-        if self._unsubscribe_camera_volume is not None:
-            self._unsubscribe_camera_volume()
-            self._unsubscribe_camera_volume = None
+        unsubscribe, self._unsubscribe_camera_volume = self._unsubscribe_camera_volume, None
         self._last_camera_volume = None
         self._hardware_volume_active = False
+        if unsubscribe is not None:
+            try:
+                unsubscribe()
+            except _INTERNAL_ERRORS as err:
+                _LOGGER.debug("Camera volume unbind on %s failed (%s)", self.entity_id, type(err).__name__)
+
+    def _undo_all(self, undo: list[Callable[[], object]]) -> None:
+        """Run registration undos newest first; one failing does not stop the rest."""
+        for step in reversed(undo):
+            try:
+                step()
+            except _INTERNAL_ERRORS as err:
+                _LOGGER.debug("Camera volume unbind on %s failed (%s)", self.entity_id, type(err).__name__)
 
     @callback
     def _bind_camera_volume(self) -> None:
@@ -266,18 +284,26 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             return
         if (data := getattr(entry, "runtime_data", None)) is None:
             return
-        host = data.host
         channel = self._target.channel
         callback_id = f"{self._attr_unique_id}:volume"
-        host.async_register_update_cmd("GetAudioCfg", channel)
-        host.api.baichuan.register_callback(callback_id, self._sync_camera_volume, 264, channel)
-        unsubscribe_updates = data.device_coordinator.async_add_listener(self._sync_camera_volume)
+        undo: list[Callable[[], object]] = []
+        try:
+            host = data.host
+            host.async_register_update_cmd("GetAudioCfg", channel)
+            undo.append(lambda: host.async_unregister_update_cmd("GetAudioCfg", channel))
+            baichuan = host.api.baichuan
+            baichuan.register_callback(callback_id, self._sync_camera_volume, 264, channel)
+            undo.append(lambda: baichuan.unregister_callback(callback_id))
+            undo.append(data.device_coordinator.async_add_listener(self._sync_camera_volume))
+        except _INTERNAL_ERRORS as err:
+            # Core Reolink internals changed: no two-way sync, the rest works.
+            _LOGGER.debug("Camera volume sync unavailable on %s (%s)", self.entity_id, type(err).__name__)
+            self._undo_all(undo)
+            return
 
         @callback
         def unsubscribe() -> None:
-            unsubscribe_updates()
-            host.api.baichuan.unregister_callback(callback_id)
-            host.async_unregister_update_cmd("GetAudioCfg", channel)
+            self._undo_all(undo)
 
         self._unsubscribe_camera_volume = unsubscribe
         self._sync_camera_volume()
@@ -288,10 +314,13 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             return None
         if (data := getattr(entry, "runtime_data", None)) is None:
             return None
-        api = data.host.api
-        for setting in self._volume_settings:
-            if api.supported(self._target.channel, setting):
-                return api, setting
+        try:
+            api = data.host.api
+            for setting in self._volume_settings:
+                if api.supported(self._target.channel, setting):
+                    return api, setting
+        except _INTERNAL_ERRORS as err:
+            _LOGGER.debug("Camera volume control unavailable on %s (%s)", self.entity_id, type(err).__name__)
         return None
 
     @callback
@@ -309,8 +338,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         api, setting = control
         try:
             camera_volume = getattr(api, setting)(self._target.channel)
-        except KeyError:
-            # Some firmware advertises an audio config without a speaker volume.
+        except _INTERNAL_ERRORS:
+            # Some firmware advertises an audio config without a speaker volume
+            # (KeyError); other errors mean the client changed shape.
             return
         if camera_volume is None or (not confirmed_write and camera_volume == self._last_camera_volume):
             return
@@ -341,7 +371,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 error = None
                 try:
                     await api.set_volume(self._target.channel, **{setting: round(volume * 100)})
-                except (ReolinkError, TimeoutError) as err:
+                except (ReolinkError, TimeoutError, *_INTERNAL_ERRORS) as err:
                     error = err
 
                 # A reload can replace the native client during the write.
