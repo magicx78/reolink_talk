@@ -574,6 +574,26 @@ async def test_setup_probe_failure_drops_host():
     assert not player._lock.locked()
 
 
+async def test_play_media_streams_200_ms_of_silence_before_audio(monkeypatch):
+    player = _make_player()
+    _stub_resolve(player)
+    pcm = b"\x34\x12" * 1024
+    payloads = []
+
+    async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+        return pcm
+
+    async def fake_talk_playback(bc, channel, adpcm_bytes, ability, *, block_align=None, cancel=None):
+        payloads.append(adpcm_bytes)
+
+    monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+    monkeypatch.setattr(mp, "talk_playback", fake_talk_playback)
+
+    await player.async_play_media("music", "chime")
+
+    assert payloads == [mp.ima_adpcm_encode_dvi_blocks(bytes(6400) + pcm, full_block_size=516)]
+
+
 # --- volume ----------------------------------------------------------------
 
 
