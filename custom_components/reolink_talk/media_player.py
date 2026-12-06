@@ -20,6 +20,10 @@ from .util import local_media_candidates, read_first_file
 
 _LOGGER = logging.getLogger(__name__)
 
+# Upper bound for logging out a dropped talk Host. The entity lock is held
+# meanwhile; a dead camera must not block the next announcement for long.
+TALK_HOST_LOGOUT_TIMEOUT = 5.0
+
 
 @dataclass(frozen=True)
 class ReolinkTarget:
@@ -118,31 +122,36 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         # We keep the entity available even if the probe fails (camera offline),
         # but if the camera explicitly reports a non-ADPCM talk type, we mark it
         # unavailable to avoid confusion.
-        try:
-            await self._probe_ability(timeout_s=3.0)
-        except Exception:
-            # Do not retain a partially logged-in client: reolink_aio rate
-            # limits repeated login attempts on the same instance after a
-            # failure, which would otherwise delay the first real playback.
-            host, self._talk_host = self._talk_host, None
-            if host is not None:
-                try:
-                    await host.logout()
-                except Exception:
-                    pass
-            # Offline or transient failure; do not mark unavailable.
-            return
+        # Held under the entity lock so an early play_media cannot share the
+        # half-set-up Host with the probe; it waits until the probe is done.
+        async with self._lock:
+            try:
+                await self._probe_ability(timeout_s=3.0)
+            except Exception:
+                # Offline or transient failure; do not mark unavailable.
+                await self._drop_talk_host()
 
     async def async_will_remove_from_hass(self) -> None:
         """Cancel playback and release the warm Baichuan session on unload."""
         if self._cancel_playback is not None:
             self._cancel_playback.set()
+        await self._drop_talk_host()
+
+    async def _drop_talk_host(self) -> None:
+        """Forget the kept Host and log it out (best effort, time-bounded).
+
+        reolink_aio refuses a new login on the same Host within 15 s of the
+        last attempt. Dropping the Host means the next play builds a fresh one
+        and logs in at once instead of failing for those 15 s.
+        """
         host, self._talk_host = self._talk_host, None
-        if host is not None:
-            try:
+        if host is None:
+            return
+        try:
+            async with asyncio.timeout(TALK_HOST_LOGOUT_TIMEOUT):
                 await host.logout()
-            except Exception:  # best-effort cleanup during shutdown
-                pass
+        except Exception as err:  # best-effort cleanup, also covers the timeout
+            _LOGGER.debug("Logout of dropped talk session on %s failed: %s", self.entity_id, type(err).__name__)
 
     async def async_browse_media(self, media_content_type=None, media_content_id=None):
         """Expose the standard HA media-source tree (includes TTS providers)."""
@@ -194,12 +203,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                     pass
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
-        """Play an announcement and return after its realtime stream completes."""
-        # A newly requested announcement replaces an active one. The active
-        # call remains awaited until its stream is stopped and cleaned up.
-        if self._cancel_playback is not None:
-            self._cancel_playback.set()
+        """Play an announcement and return after its realtime stream completes.
 
+        A second call waits for the running announcement to finish (the lock
+        queues it); only media_stop/media_pause abort a running one.
+        """
         async with self._lock:
             cancel = asyncio.Event()
             self._cancel_playback = cancel
@@ -208,9 +216,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 self.async_write_ha_state()
                 media_bytes = await self._resolve_media_bytes(media_type, media_id)
                 if not cancel.is_set():
-                    await self._play_bytes(media_bytes, cancel=cancel)
+                    await self._play_bytes_or_drop_host(media_bytes, cancel=cancel)
             except Exception:
-                _LOGGER.exception("play_media failed for %s (media_id=%s)", self.entity_id, media_id)
+                # No media_id here: TTS/media URLs can carry auth tokens.
+                _LOGGER.exception("play_media failed for %s", self.entity_id)
                 raise
             finally:
                 if self._cancel_playback is cancel:
@@ -289,6 +298,18 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 aiohttp_get_session_callback=lambda: async_get_clientsession(self.hass),
             )
         return self._talk_host
+
+    async def _play_bytes_or_drop_host(self, media_bytes: bytes, *, cancel: asyncio.Event) -> None:
+        """Run _play_bytes; on any error (or cancellation) drop the kept Host.
+
+        A Host left half logged in or with a broken connection would fail the
+        next announcement too; the next play starts with a fresh one instead.
+        """
+        try:
+            await self._play_bytes(media_bytes, cancel=cancel)
+        except BaseException:
+            await self._drop_talk_host()
+            raise
 
     async def _play_bytes(
         self,
