@@ -354,7 +354,9 @@ async def test_timed_out_logout_closes_the_socket(monkeypatch):
     assert player._talk_host is None
 
 
-@pytest.mark.parametrize("connection", [None, SimpleNamespace(_transport=None), SimpleNamespace(_transport=FakeTransport(fail=True))])
+@pytest.mark.parametrize(
+    "connection", [None, SimpleNamespace(_transport=None), SimpleNamespace(_transport=FakeTransport(fail=True))]
+)
 async def test_timed_out_logout_socket_close_is_best_effort(monkeypatch, connection):
     monkeypatch.setattr(mp, "TALK_HOST_LOGOUT_TIMEOUT", 0.05)
     FakeHost.hang_logout = True
