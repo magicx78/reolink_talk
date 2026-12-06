@@ -414,6 +414,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             len(pcm),
             ability.sample_rate,
         )
+        if pcm:
+            # The first audio packets warm up the speaker before audible samples arrive.
+            silence_samples = ability.sample_rate * 200 // 1000
+            pcm = bytes(silence_samples * 2) + pcm
         adpcm_bytes = ima_adpcm_encode_dvi_blocks(pcm, full_block_size=full_block_size)
         _LOGGER.debug(
             "ADPCM encode ok: %d bytes, full_block_size=%d, %d blocks",

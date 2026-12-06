@@ -769,6 +769,9 @@ async def talk_playback(
             deadline = max(deadline + block_seconds, loop.time())
             await send_talk_binary(bc, channel, payload, enc_type=enc_used)
             delay = deadline - loop.time()
+            if index == len(payloads) - 1:
+                # Give the camera time to play buffered audio before sending TalkStop.
+                delay = max(0.0, delay) + 0.8
             if delay <= 0:
                 continue
             if cancel is None:
