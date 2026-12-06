@@ -5,8 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Maintenance pass (2026-12-06). No change to the integration code or to runtime
-behaviour. Checked against Home Assistant 2026.12.0 and reolink-aio 0.23.2.
+Takes in the outside pull requests #8 and #9, plus a maintenance pass
+(2026-12-06) checked against Home Assistant 2026.12.0 and reolink-aio 0.23.2.
+
+### Fixed
+
+- **Standard local-media IDs work.** `media-source://media_source/local/doorbell.mp3`
+  now reads `local` as Home Assistant's media-directory ID; no duplicated
+  `/local` is needed. ([#8](https://github.com/magicx78/reolink_talk/pull/8)
+  by @XHyperDEVX)
+- **Short announcements start without per-frame acknowledgement delays.**
+  Binary Baichuan talk packets (cmd 202) are written through
+  `send_without_wait()` and paced locally instead of waiting for an often
+  delayed or absent camera response for every frame. (#8 by @XHyperDEVX)
+- The Baichuan talk session is kept open after the setup probe, so an
+  announcement no longer pays a connection and login round-trip first.
+  (#8 by @XHyperDEVX)
 
 ### Verified
 
