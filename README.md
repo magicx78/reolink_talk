@@ -103,13 +103,15 @@ You can:
 
 ### 🎛️ Note on media player cards
 
-This entity is an **announcement player**: it speaks whatever `play_media`
-or TTS hands it. It supports `PLAY_MEDIA`, `VOLUME_SET`, `BROWSE_MEDIA`,
-`MEDIA_ANNOUNCE`, `STOP`, `PAUSE` and `PLAY`. Stop/pause abort a running
-announcement; play is a no-op (there is nothing to resume) but must be
-advertised because Home Assistant only accepts `media_play_pause` when
-**both** `PLAY` and `PAUSE` are supported. `TURN_ON`/`TURN_OFF` are
-deliberately not implemented (a camera speaker has no power state).
+Home Assistant waits for each ordinary clip or announcement to finish. HTTP(S)
+music sent with `enqueue: replace` starts in the background, as used by Music
+Assistant. A clip can interrupt the music, which resumes when the clip finishes
+if the music was playing beforehand.
+
+Pause releases the camera's talk session while keeping the music decoder and its
+position in Home Assistant. Play resumes from the next unsent audio block while
+the source stays connected. Stop discards that session. Pause still aborts an
+ordinary clip when there is no music session.
 
 If you use `custom:mini-media-player`, set `toggle_power: false`, otherwise
 its power button calls `turn_on`/`turn_off`, which this entity does not

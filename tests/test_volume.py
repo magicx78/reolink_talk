@@ -42,7 +42,7 @@ def _make_player():
             title="t",
             channel=0,
         ),
-        _lock=asyncio.Lock(),
+        _volume_lock=asyncio.Lock(),
         hass=object(),
         entity_id="media_player.test",
         _attr_volume_level=None,

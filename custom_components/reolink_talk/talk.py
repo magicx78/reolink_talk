@@ -5,6 +5,8 @@ import logging
 import shutil
 import struct
 import xml.etree.ElementTree as ET
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlparse
@@ -412,12 +414,26 @@ async def ffmpeg_to_pcm_s16le(
     volume: float = 1.0,
 ) -> bytes:
     """Decode arbitrary audio to mono 16-bit PCM (little-endian) at sample_rate."""
+    proc = await asyncio.create_subprocess_exec(
+        *_pcm_command(sample_rate, volume),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate(input_bytes)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {err.decode('utf-8', 'ignore')}")
+    return out
+
+
+def _pcm_command(sample_rate: int, volume: float, *, stream: bool = False) -> list[str]:
     ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
-    cmd = [
+    return [
         ffmpeg,
         "-hide_banner",
         "-loglevel",
         "error",
+        *(["-probesize", "32768", "-analyzeduration", "250000"] if stream else []),
         "-i",
         "pipe:0",
         "-af",
@@ -431,17 +447,51 @@ async def ffmpeg_to_pcm_s16le(
         "pipe:1",
     ]
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    assert proc.stdin and proc.stdout
-    out, err = await proc.communicate(input_bytes)
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {err.decode('utf-8', 'ignore')}")
-    return out
+
+@asynccontextmanager
+async def stream_pcm(hass: HomeAssistant, url: str, *, sample_rate: int):
+    """Feed HTTP audio into FFmpeg with backpressure and yield its PCM reader."""
+    session = async_get_clientsession(hass)
+    timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=20)
+    async with session.get(url, allow_redirects=True, timeout=timeout) as response:
+        response.raise_for_status()
+        proc = await asyncio.create_subprocess_exec(
+            *_pcm_command(sample_rate, 1.0, stream=True),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        assert proc.stdin is not None and proc.stdout is not None
+        stdin = proc.stdin
+
+        async def feed() -> None:
+            try:
+                async for chunk in response.content.iter_chunked(4096):
+                    try:
+                        stdin.write(chunk)
+                        await stdin.drain()
+                    except (BrokenPipeError, ConnectionResetError):
+                        # FFmpeg closed stdin. Its exit status below explains why.
+                        return
+            finally:
+                stdin.close()
+
+        feeder = asyncio.create_task(feed())
+        try:
+            yield proc.stdout
+            status = await proc.wait()
+            if feeder.done():
+                await feeder
+            if status:
+                raise RuntimeError("FFmpeg could not decode the audio stream")
+        finally:
+            feeder.cancel()
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await asyncio.gather(feeder, proc.communicate(), return_exceptions=True)
 
 
 def _ima_encode_nibble(sample: int, predictor: int, step_index: int) -> tuple[int, int, int]:
@@ -495,22 +545,55 @@ def ima_adpcm_encode_dvi_blocks(pcm_s16le: bytes, *, full_block_size: int) -> by
     if len(pcm_s16le) % 2 != 0:
         raise ValueError("PCM length must be even (s16le)")
 
-    samples_per_block = (full_block_size - 4) * 2
-    samples = struct.unpack(f"<{len(pcm_s16le) // 2}h", pcm_s16le)
+    pcm_block_size = (full_block_size - 4) * 4
     predictor = step_index = 0
     out = bytearray()
-
-    for start in range(0, len(samples), samples_per_block):
-        out.extend(struct.pack("<hBB", predictor, step_index, 0))
-
-        for pos in range(start, start + samples_per_block, 2):
-            first = samples[pos] if pos < len(samples) else 0
-            second = samples[pos + 1] if pos + 1 < len(samples) else 0
-            high, predictor, step_index = _ima_encode_nibble(first, predictor, step_index)
-            low, predictor, step_index = _ima_encode_nibble(second, predictor, step_index)
-            out.append((high << 4) | low)
-
+    for start in range(0, len(pcm_s16le), pcm_block_size):
+        pcm = pcm_s16le[start : start + pcm_block_size].ljust(pcm_block_size, b"\0")
+        block, predictor, step_index = _encode_dvi_block(pcm, predictor, step_index)
+        out.extend(block)
     return bytes(out)
+
+
+def _encode_dvi_block(pcm: bytes, predictor: int, step_index: int, *, volume: float = 1.0) -> tuple[bytes, int, int]:
+    block = bytearray(struct.pack("<hBB", predictor, step_index, 0))
+    pairs = struct.iter_unpack("<hh", pcm)
+    samples = pairs if volume == 1.0 else ((int(a * volume), int(b * volume)) for a, b in pairs)
+    for first, second in samples:
+        high, predictor, step_index = _ima_encode_nibble(first, predictor, step_index)
+        low, predictor, step_index = _ima_encode_nibble(second, predictor, step_index)
+        block.append((high << 4) | low)
+    return bytes(block), predictor, step_index
+
+
+async def stream_adpcm(
+    pcm: asyncio.StreamReader,
+    *,
+    full_block_size: int,
+    sample_rate: int,
+    get_volume: Callable[[], float],
+) -> AsyncIterator[bytes]:
+    """Encode one block at a time, preserving the predictor across the stream."""
+    pcm_block_size = (full_block_size - 4) * 4
+    if full_block_size < 8:
+        raise ValueError("full_block_size too small")
+    first = await pcm.read(pcm_block_size)
+    if not first:
+        return
+    pending = bytearray(bytes(sample_rate * 200 // 1000 * 2) + first)
+    predictor = step_index = 0
+    while pending:
+        while len(pending) < pcm_block_size:
+            data = await pcm.read(pcm_block_size - len(pending))
+            if not data:
+                break
+            pending.extend(data)
+        samples = bytes(pending[:pcm_block_size]).ljust(pcm_block_size, b"\0")
+        del pending[:pcm_block_size]
+        block, predictor, step_index = _encode_dvi_block(samples, predictor, step_index, volume=get_volume())
+        yield block
+        if not pending:
+            pending.extend(await pcm.read(pcm_block_size))
 
 
 async def send_talk_binary(
@@ -657,11 +740,12 @@ async def send_talk_binary(
 async def talk_playback(
     bc,  # reolink_aio.baichuan.Baichuan
     channel: int,
-    adpcm_bytes: bytes,
+    adpcm_bytes: bytes | AsyncIterator[bytes],
     ability: TalkAbility,
     *,
     block_align: int | None = None,
     cancel: asyncio.Event | None = None,
+    on_block_sent: Callable[[], None] | None = None,
 ) -> None:
     from reolink_aio.exceptions import ApiError
     from reolink_aio.baichuan import util as bc_util
@@ -686,55 +770,28 @@ async def talk_playback(
         except Exception:
             pass
 
-    # Send TalkConfig first (cmd 201). If we get 422, stop talk and retry.
+    enc_used = bc_util.EncType.AES
     try:
-        last_err: Exception | None = None
-        enc_used = bc_util.EncType.AES
-        for talk_cfg in build_talk_config_variants(channel, ability):
-            try:
-                enc_used = await _send_with_fallback(201, body=talk_cfg)
-                last_err = None
-                break
-            except ApiError as err:
-                last_err = err
-                rsp = getattr(err, "rspCode", None)
-                if rsp in (400, 421, 422):
-                    # Many firmwares require stopping an existing talk session first.
-                    await _stop_talk_best_effort(bc_util.EncType.AES)
-                    await _stop_talk_best_effort(bc_util.EncType.BC)
-                    continue
-                raise
-        if last_err is not None:
-            _LOGGER.error(
-                "TalkConfig rejected for ch=%s sample_rate=%s length_per_encoder=%s audio_type=%s (rspCode=%s)",
-                channel,
-                ability.sample_rate,
-                ability.length_per_encoder,
-                ability.audio_type,
-                getattr(last_err, "rspCode", None),
-            )
-            raise last_err
-    except ApiError as err:
-        if getattr(err, "rspCode", None) in (421, 422):
-            # Stop talk and retry. Use the same AES->BC fallback logic.
-            await _send_with_fallback(11)
-            last_err = None
+        # Send TalkConfig first (cmd 201). If we get 422, stop talk and retry.
+        try:
+            last_err: Exception | None = None
             for talk_cfg in build_talk_config_variants(channel, ability):
                 try:
                     enc_used = await _send_with_fallback(201, body=talk_cfg)
                     last_err = None
                     break
-                except ApiError as err2:
-                    last_err = err2
-                    rsp = getattr(err2, "rspCode", None)
+                except ApiError as err:
+                    last_err = err
+                    rsp = getattr(err, "rspCode", None)
                     if rsp in (400, 421, 422):
+                        # Many firmwares require stopping an existing talk session first.
                         await _stop_talk_best_effort(bc_util.EncType.AES)
                         await _stop_talk_best_effort(bc_util.EncType.BC)
                         continue
                     raise
             if last_err is not None:
                 _LOGGER.error(
-                    "TalkConfig rejected after stop/retry for ch=%s sample_rate=%s length_per_encoder=%s audio_type=%s (rspCode=%s)",
+                    "TalkConfig rejected for ch=%s sample_rate=%s length_per_encoder=%s audio_type=%s (rspCode=%s)",
                     channel,
                     ability.sample_rate,
                     ability.length_per_encoder,
@@ -742,35 +799,51 @@ async def talk_playback(
                     getattr(last_err, "rspCode", None),
                 )
                 raise last_err
-        else:
-            raise
+        except ApiError as err:
+            if getattr(err, "rspCode", None) in (421, 422):
+                # Stop talk and retry. Use the same AES->BC fallback logic.
+                await _send_with_fallback(11)
+                last_err = None
+                for talk_cfg in build_talk_config_variants(channel, ability):
+                    try:
+                        enc_used = await _send_with_fallback(201, body=talk_cfg)
+                        last_err = None
+                        break
+                    except ApiError as err2:
+                        last_err = err2
+                        rsp = getattr(err2, "rspCode", None)
+                        if rsp in (400, 421, 422):
+                            await _stop_talk_best_effort(bc_util.EncType.AES)
+                            await _stop_talk_best_effort(bc_util.EncType.BC)
+                            continue
+                        raise
+                if last_err is not None:
+                    _LOGGER.error(
+                        "TalkConfig rejected after stop/retry for ch=%s sample_rate=%s length_per_encoder=%s audio_type=%s (rspCode=%s)",
+                        channel,
+                        ability.sample_rate,
+                        ability.length_per_encoder,
+                        ability.audio_type,
+                        getattr(last_err, "rspCode", None),
+                    )
+                    raise last_err
+            else:
+                raise
 
-    full_block_size = block_align or (ability.length_per_encoder // 2) + 4
-    # The Reolink CLI sends a single ADPCM block per talk frame.
-    payloads = talk_binary_payload(adpcm_bytes, full_block_size, blocks_per_payload=1)
-    block_seconds = ((full_block_size - 4) * 2) / ability.sample_rate
-    _LOGGER.debug(
-        "Talk configured: enc=%s, sending %d payloads (%d ADPCM bytes, block=%d)",
-        getattr(enc_used, "value", str(enc_used)),
-        len(payloads),
-        len(adpcm_bytes),
-        full_block_size,
-    )
+        full_block_size = block_align or (ability.length_per_encoder // 2) + 4
+        block_seconds = ((full_block_size - 4) * 2) / ability.sample_rate
 
-    loop = asyncio.get_running_loop()
-    deadline = loop.time()
-    try:
-        for index, (payload, _) in enumerate(payloads):
-            if cancel is not None and cancel.is_set():
-                _LOGGER.debug("Talk playback aborted after %d/%d payloads", index, len(payloads))
-                break
+        async def blocks() -> AsyncIterator[bytes]:
+            if isinstance(adpcm_bytes, bytes):
+                for offset in range(0, len(adpcm_bytes) - full_block_size + 1, full_block_size):
+                    yield adpcm_bytes[offset : offset + full_block_size]
+            else:
+                async for block in adpcm_bytes:
+                    yield block
 
-            # Use a monotonic deadline so transport and scheduling delays do not accumulate.
-            deadline = max(deadline + block_seconds, loop.time())
-            await send_talk_binary(bc, channel, payload, enc_type=enc_used)
-            delay = deadline - loop.time()
+        async def wait(delay: float) -> None:
             if delay <= 0:
-                continue
+                return
             if cancel is None:
                 await asyncio.sleep(delay)
             else:
@@ -778,9 +851,37 @@ async def talk_playback(
                     await asyncio.wait_for(cancel.wait(), timeout=delay)
                 except TimeoutError:
                     pass
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time()
+        sent = False
+        async for block in blocks():
+            if cancel is not None and cancel.is_set():
+                break
+            # Use a monotonic deadline so scheduling delays do not accumulate.
+            deadline = max(deadline + block_seconds, loop.time())
+            await send_talk_binary(bc, channel, bcmedia_adpcm_packet(block), enc_type=enc_used)
+            if on_block_sent is not None:
+                on_block_sent()
+            sent = True
+            await wait(deadline - loop.time())
+        if not isinstance(adpcm_bytes, bytes) and sent and (cancel is None or not cancel.is_set()):
+            # Give the camera time to play buffered audio before TalkStop.
+            await wait(0.8)
     finally:
+
+        async def stop_talk() -> None:
+            try:
+                await bc.send(cmd_id=11, channel=channel, enc_type=enc_used)
+            except Exception:
+                # Best-effort stop; do not mask the primary exception.
+                pass
+
+        # A pause can arrive while a naturally ending segment is already closing.
+        # Keep exclusive camera access until the Stop command finishes.
+        stop = asyncio.create_task(stop_talk())
         try:
-            await bc.send(cmd_id=11, channel=channel, enc_type=enc_used)
-        except Exception:
-            # Best-effort stop; do not mask the primary exception.
-            pass
+            await asyncio.shield(stop)
+        except asyncio.CancelledError:
+            await stop
+            raise
