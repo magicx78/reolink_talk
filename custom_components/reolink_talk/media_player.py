@@ -368,7 +368,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         pcm = await ffmpeg_to_pcm_s16le(
             media_bytes,
             sample_rate=ability.sample_rate,
-            volume=float(self._attr_volume_level or 1.0),
+            # 0 is a valid slider position (silence), only None means unset.
+            volume=1.0 if self._attr_volume_level is None else float(self._attr_volume_level),
         )
         _LOGGER.debug(
             "ffmpeg -> PCM s16le ok: %d bytes (sample_rate=%d)",

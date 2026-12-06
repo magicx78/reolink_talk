@@ -477,6 +477,31 @@ async def test_setup_probe_failure_drops_host():
     assert not player._lock.locked()
 
 
+# --- volume ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("level", "expected"), [(0.0, 0.0), (0.4, 0.4), (None, 1.0)])
+async def test_play_uses_slider_volume_including_zero(monkeypatch, level, expected):
+    player = _make_player()
+    _stub_resolve(player)
+    player._attr_volume_level = level
+    volumes = []
+
+    async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+        volumes.append(volume)
+        return b"\x00\x00" * 1024
+
+    async def fake_talk_playback(bc, channel, adpcm_bytes, ability, *, block_align=None, cancel=None):
+        return None
+
+    monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+    monkeypatch.setattr(mp, "talk_playback", fake_talk_playback)
+
+    await player.async_play_media("music", "one")
+
+    assert volumes == [pytest.approx(expected)]
+
+
 # --- never log the media URL ------------------------------------------------
 
 
