@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
 Takes in the outside pull requests #8 and #9, plus a maintenance pass
 (2026-12-06) checked against Home Assistant 2026.12.0 and reolink-aio 0.23.2.
 
