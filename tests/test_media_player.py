@@ -63,6 +63,8 @@ class FakeBaichuan:
             raise FakeLoginError("Last login attempt was only 0.1 sec ago, not allowing another attempt")
         if self.fail_login:
             raise FakeLoginError("camera offline")
+        if FakeHost.login_gate is not None:
+            await FakeHost.login_gate.wait()
         self.logged_in = True
 
     async def send(self, cmd_id, channel=None, **kwargs):
@@ -77,6 +79,8 @@ class FakeHost:
     login_failures: list[bool] = []  # one entry per new Host, default: login works
     hang_logout = False
     probe_gate: asyncio.Event | None = None  # makes the capability probe wait
+    login_gate: asyncio.Event | None = None  # makes a login wait
+    logout_gate: asyncio.Event | None = None  # makes a logout wait
 
     def __init__(self, **kwargs) -> None:
         fail = FakeHost.login_failures.pop(0) if FakeHost.login_failures else False
@@ -88,6 +92,8 @@ class FakeHost:
         self.logout_calls += 1
         if FakeHost.hang_logout:
             await asyncio.Event().wait()
+        if FakeHost.logout_gate is not None:
+            await FakeHost.logout_gate.wait()
         # Like reolink_aio: logged out, and the 15 s login guard is reset.
         self.baichuan.logged_in = False
         self.baichuan.login_attempts = 0
@@ -99,6 +105,8 @@ def fake_host(monkeypatch):
     FakeHost.login_failures = []
     FakeHost.hang_logout = False
     FakeHost.probe_gate = None
+    FakeHost.login_gate = None
+    FakeHost.logout_gate = None
     monkeypatch.setattr("reolink_aio.api.Host", FakeHost)
     return FakeHost
 
@@ -741,3 +749,143 @@ async def test_partial_bind_is_undone_and_unbind_errors_are_swallowed():
     player._unsubscribe_camera_volume = Mock(side_effect=AttributeError("gone"))
     player._unbind_camera_volume()
     assert player._unsubscribe_camera_volume is None
+
+
+# --- music (PR 13) together with clips, pause, stop and removal -------------
+
+MUSIC_URL = "http://music.invalid/flow.mp3?token=SECRET123"
+
+
+class MusicRig:
+    """Fake HTTP stream + fake camera stream for one player."""
+
+    def __init__(self, monkeypatch) -> None:
+        from contextlib import asynccontextmanager
+
+        self.player = player = _make_player()
+        player.hass.async_create_background_task = lambda coro, name, eager_start=False: asyncio.create_task(coro)
+        _stub_resolve(player)
+        self.pcm = asyncio.StreamReader()
+        self.pcm.feed_data(bytes(64000))  # 2 s of audio, then the source waits
+        self.closed = asyncio.Event()
+        self.music_sent = asyncio.Event()
+        self.clip_started = asyncio.Event()
+        self.clip_release = asyncio.Event()
+        self.clips: list[bool] = []  # per finished clip: was it aborted?
+        self.stream_error: BaseException | None = None
+
+        @asynccontextmanager
+        async def stream(hass, url, *, sample_rate):
+            if self.stream_error is not None:
+                raise self.stream_error
+            try:
+                yield self.pcm
+            finally:
+                self.closed.set()
+
+        async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+            return b"\x00\x00" * 1024
+
+        async def fake_talk(bc, channel, adpcm, ability, *, block_align=None, cancel=None, on_block_sent=None):
+            if isinstance(adpcm, bytes):
+                self.clip_started.set()
+                stop = asyncio.ensure_future(cancel.wait())
+                done = asyncio.ensure_future(self.clip_release.wait())
+                try:
+                    await asyncio.wait({stop, done}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    stop.cancel()
+                    done.cancel()
+                self.clips.append(cancel.is_set())
+                return
+            async for _block in adpcm:
+                on_block_sent()
+                self.music_sent.set()
+                await asyncio.sleep(0.001)
+
+        monkeypatch.setattr(mp, "stream_pcm", stream)
+        monkeypatch.setattr("homeassistant.components.media_player.async_process_play_media_url", lambda hass, url: url)
+        monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+        monkeypatch.setattr(mp, "talk_playback", fake_talk)
+
+    async def start_music(self) -> None:
+        await self.player.async_play_media("music", MUSIC_URL, enqueue="replace")
+        await asyncio.wait_for(self.music_sent.wait(), timeout=2)
+
+    def unowned_logged_in_hosts(self):
+        return [h for h in FakeHost.instances if h.baichuan.logged_in and h is not self.player._talk_host]
+
+
+async def test_pause_aborts_a_running_clip_even_while_music_exists(monkeypatch):
+    rig = MusicRig(monkeypatch)
+    await rig.start_music()
+    clip = asyncio.create_task(rig.player.async_play_media("music", "clip"))
+    await asyncio.wait_for(rig.clip_started.wait(), timeout=2)
+
+    await asyncio.wait_for(rig.player.async_media_pause(), timeout=2)
+    await asyncio.wait_for(clip, timeout=2)
+
+    assert rig.clips == [True]  # the clip was aborted, as on main
+    assert rig.player.state == MediaPlayerState.PAUSED
+    await rig.player.async_media_stop()
+
+
+async def test_media_stop_aborts_clip_ends_music_and_queued_clip_still_plays(monkeypatch):
+    rig = MusicRig(monkeypatch)
+    await rig.start_music()
+    first = asyncio.create_task(rig.player.async_play_media("music", "clip one"))
+    await asyncio.wait_for(rig.clip_started.wait(), timeout=2)
+    second = asyncio.create_task(rig.player.async_play_media("music", "clip two"))
+    await asyncio.sleep(0)
+
+    rig.clip_started.clear()
+    await asyncio.wait_for(rig.player.async_media_stop(), timeout=2)
+    await asyncio.wait_for(rig.clip_started.wait(), timeout=2)
+    rig.clip_release.set()
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=2)
+
+    assert rig.clips == [True, False]
+    assert rig.closed.is_set()  # music source and FFmpeg closed
+    assert rig.player._music is None
+    assert rig.player.state == MediaPlayerState.IDLE
+
+
+async def test_cancelled_music_task_leaves_no_unowned_session(monkeypatch):
+    """A genuine cancellation (e.g. Home Assistant stopping) mid-login."""
+    rig = MusicRig(monkeypatch)
+    rig.player._talk_host = FakeHost()  # warm Host, but the login will wait
+    FakeHost.login_gate = asyncio.Event()
+    await rig.player.async_play_media("music", MUSIC_URL, enqueue="replace")
+    await asyncio.sleep(0.05)
+
+    music = rig.player._music
+    music.task.cancel()
+    await asyncio.gather(music.task, return_exceptions=True)
+
+    assert rig.unowned_logged_in_hosts() == []
+    await rig.player.async_will_remove_from_hass()
+    assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+
+
+async def test_removal_during_music_closes_stream_and_logs_out(monkeypatch):
+    rig = MusicRig(monkeypatch)
+    await rig.start_music()
+
+    await asyncio.wait_for(rig.player.async_will_remove_from_hass(), timeout=2)
+    await rig.player.async_play_media("music", MUSIC_URL, enqueue="replace")  # ignored after removal
+
+    assert rig.closed.is_set()
+    assert rig.player._music is None
+    assert [h.logout_calls for h in FakeHost.instances] == [1]
+    assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+
+
+async def test_music_failure_logs_error_class_only(monkeypatch, caplog):
+    rig = MusicRig(monkeypatch)
+    rig.stream_error = RuntimeError(f"cannot open {MUSIC_URL}")
+    await rig.player.async_play_media("music", MUSIC_URL, enqueue="replace")
+    await asyncio.wait_for(asyncio.gather(*rig.player._music_tasks), timeout=2)
+
+    assert "Music stream failed" in caplog.text
+    assert "SECRET123" not in caplog.text
+    assert "music.invalid" not in caplog.text

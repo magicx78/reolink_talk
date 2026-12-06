@@ -600,10 +600,16 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             await asyncio.shield(asyncio.gather(*self._music_tasks, return_exceptions=True))
 
     async def async_media_pause(self) -> None:
-        """Release the camera while retaining the music decoder."""
+        """Release the camera while retaining the music decoder.
+
+        A running clip is aborted, as before music support (pause = stop for
+        clips); queued clips still play afterwards.
+        """
         if (music := self._music) is None:
             await self.async_media_stop()
             return
+        if self._cancel_playback is not None:
+            self._cancel_playback.set()
         segment = music.segment
         music.paused = True
         music.started = False
