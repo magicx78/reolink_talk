@@ -353,6 +353,32 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
             await self._drop_talk_host()
             raise
 
+    async def _logged_in_talk_host(self):
+        """Return a logged-in Host, retrying once with a fresh one.
+
+        If the camera closed the kept idle connection, reolink_aio may refuse
+        the re-login on that Host for 15 s. A fresh Host has its own guard, so
+        one retry with it lets the announcement play. A fresh Host failing is
+        not retried. This runs before any audio is sent, so a play that already
+        started streaming is never repeated.
+        """
+        kept = self._talk_host is not None
+        host = self._get_talk_host()
+        try:
+            await host.baichuan.login()
+        except Exception as err:
+            if not kept:
+                raise
+            _LOGGER.debug(
+                "Kept talk session on %s could not log in (%s); retrying with a fresh one",
+                self.entity_id,
+                type(err).__name__,
+            )
+            await self._drop_talk_host()
+            host = self._get_talk_host()
+            await host.baichuan.login()
+        return host
+
     async def _play_bytes(
         self,
         media_bytes: bytes,
@@ -365,9 +391,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         # The Host is pre-warmed by _probe_ability() during entity setup and
         # deliberately stays connected between announcements. A short local
         # sound must not pay a full Baichuan login/connection round-trip.
-        host = self._get_talk_host()
-        bc = host.baichuan
-        await bc.login()
+        bc = (await self._logged_in_talk_host()).baichuan
         ability = await self._probe_ability()
         if ability.audio_type.lower() != "adpcm":
             raise RuntimeError(f"Unsupported Reolink talk audioType={ability.audio_type}")

@@ -310,6 +310,58 @@ async def test_failed_login_does_not_block_next_play(talk_calls):
     assert len(talk_calls) == 1
 
 
+async def test_kept_host_login_refused_retries_once_with_fresh_host(talk_calls):
+    """Camera closed the idle kept connection, reolink_aio refuses the
+    re-login (15 s guard): the announcement still plays on a fresh Host."""
+    player = _make_player()
+    _stub_resolve(player)
+    kept = player._talk_host = FakeHost()
+    kept.baichuan.login_attempts = 1  # a login attempt just happened, guard active
+
+    await player.async_play_media("music", "one")
+
+    assert len(FakeHost.instances) == 2
+    assert kept.logout_calls == 1
+    assert player._talk_host is FakeHost.instances[1]
+    assert len(talk_calls) == 1
+
+
+async def test_fresh_host_login_failure_is_not_retried(talk_calls):
+    FakeHost.login_failures = [True]
+    player = _make_player()
+    _stub_resolve(player)
+
+    with pytest.raises(FakeLoginError, match="camera offline"):
+        await player.async_play_media("music", "one")
+
+    assert len(FakeHost.instances) == 1
+    assert talk_calls == []
+
+
+async def test_failure_after_streaming_started_is_not_retried(monkeypatch):
+    player = _make_player()
+    _stub_resolve(player)
+    player._talk_host = FakeHost()
+    streams = []
+
+    async def failing_talk(bc, channel, adpcm_bytes, ability, *, block_align=None, cancel=None):
+        streams.append(bc)
+        raise OSError("connection reset")
+
+    async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+        return b"\x00\x00" * 1024
+
+    monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+    monkeypatch.setattr(mp, "talk_playback", failing_talk)
+
+    with pytest.raises(OSError):
+        await player.async_play_media("music", "one")
+
+    assert len(streams) == 1
+    assert len(FakeHost.instances) == 1
+    assert player._talk_host is None
+
+
 async def test_hanging_logout_does_not_hold_the_entity(monkeypatch, talk_calls):
     monkeypatch.setattr(mp, "TALK_HOST_LOGOUT_TIMEOUT", 0.05)
     FakeHost.login_failures = [True]

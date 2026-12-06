@@ -37,6 +37,9 @@ Takes in the outside pull requests #8 and #9, plus a maintenance pass
   so the next one starts with a fresh login instead of hitting reolink-aio's
   15-second guard against repeated logins. The setup probe now runs under the
   entity lock, so an early `play_media` waits for it.
+- If the kept talk session cannot log in again (for example the camera closed
+  the idle connection and reolink-aio refuses a new login within 15 s), the
+  announcement retries once with a fresh session instead of failing.
 - With the volume slider at 0, announcements are now silent; before, 0 was
   treated like "not set" and played at full volume.
 - Removing the entity (unload, reload, Home Assistant shutdown) leaves no
