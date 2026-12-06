@@ -174,6 +174,20 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 await host.logout()
         except Exception as err:  # best-effort cleanup, also covers the timeout
             _LOGGER.debug("Logout of dropped talk session on %s failed: %s", self.entity_id, type(err).__name__)
+            # reolink_aio closes the connection only at the end of logout();
+            # a cut-short logout would leave the socket open.
+            self._close_talk_socket(host)
+
+    def _close_talk_socket(self, host) -> None:
+        """Close the Baichuan transport of a dropped Host (best effort, no wait)."""
+        connection = getattr(getattr(host, "baichuan", None), "_connection", None)
+        transport = getattr(connection, "_transport", None)
+        if transport is None:
+            return
+        try:
+            transport.close()
+        except Exception as err:
+            _LOGGER.debug("Closing talk socket on %s failed: %s", self.entity_id, type(err).__name__)
 
     async def async_browse_media(self, media_content_type=None, media_content_id=None):
         """Expose the standard HA media-source tree (includes TTS providers)."""

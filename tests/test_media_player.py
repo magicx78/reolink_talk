@@ -326,6 +326,49 @@ async def test_hanging_logout_does_not_hold_the_entity(monkeypatch, talk_calls):
     assert len(talk_calls) == 1
 
 
+class FakeTransport:
+    def __init__(self, fail: bool = False) -> None:
+        self.closed = False
+        self.fail = fail
+
+    def close(self) -> None:
+        if self.fail:
+            raise OSError("already closed")
+        self.closed = True
+
+
+async def test_timed_out_logout_closes_the_socket(monkeypatch):
+    """reolink_aio closes its connection only at the end of logout(); when
+    the timeout cuts logout short, the socket must still be closed."""
+    monkeypatch.setattr(mp, "TALK_HOST_LOGOUT_TIMEOUT", 0.05)
+    FakeHost.hang_logout = True
+    player = _make_player()
+    host = player._talk_host = FakeHost()
+    transport = FakeTransport()
+    host.baichuan._connection = SimpleNamespace(_transport=transport)
+
+    async with asyncio.timeout(2):
+        await player._drop_talk_host()
+
+    assert transport.closed
+    assert player._talk_host is None
+
+
+@pytest.mark.parametrize("connection", [None, SimpleNamespace(_transport=None), SimpleNamespace(_transport=FakeTransport(fail=True))])
+async def test_timed_out_logout_socket_close_is_best_effort(monkeypatch, connection):
+    monkeypatch.setattr(mp, "TALK_HOST_LOGOUT_TIMEOUT", 0.05)
+    FakeHost.hang_logout = True
+    player = _make_player()
+    host = player._talk_host = FakeHost()
+    if connection is not None:
+        host.baichuan._connection = connection
+
+    async with asyncio.timeout(2):
+        await player._drop_talk_host()  # must not raise
+
+    assert player._talk_host is None
+
+
 async def test_removal_cancels_playback_and_logs_out_host(monkeypatch):
     player = _make_player()
     _stub_resolve(player)
