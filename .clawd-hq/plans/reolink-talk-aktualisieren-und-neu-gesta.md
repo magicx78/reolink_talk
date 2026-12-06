@@ -2,7 +2,10 @@
 > Projekt auf aktuellen Stand bringen und das Design von ha-openwrt-router übernehmen.
 
 - [ ] Design aus ha-openwrt-router übernehmen: README, info.md, Banner, Icon, Logo  <!-- s1 -->
-- [ ] Technik aktualisieren: HA- und reolink-aio-Stand, Tests, Workflows, Changelog  <!-- s2 -->
+- [x] Technik aktualisieren: HA- und reolink-aio-Stand, Tests, Workflows, Changelog  <!-- s2 -->
+  - Decided: Two test tracks, the lightweight job on the newest reolink-aio (0.23.2) and the Home Assistant job on what the newest
+  - Decided: ruff pinned exactly (0.17.6) — a new ruff release can no longer break lint in CI unannounced
+  - Decided: English text and `actions/github-script` v9 in the new workflows — the repo's existing CI is English, and v9 is the
 - [x] Offene PRs 8 und 9 prüfen und Empfehlung geben  <!-- s3 -->
   - Decided: reviewed against origin/main v0.3.3 (b516088), not against the local working copy — two other specialists are editing
   - Decided: gave the verdict "merge after fixes" on #8 for its undocumented breaking change and session handling, not "do not

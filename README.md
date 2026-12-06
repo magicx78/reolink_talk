@@ -1,10 +1,30 @@
-# Reolink Talk (Two-Way Audio) for Home Assistant
+<p align="center">
+  <img src="docs/banner.png" alt="Reolink Talk – your voice, your camera, your Home Assistant." width="100%">
+</p>
 
-![Reolink Talk](docs/banner.png)
+<p align="center">
+  <strong>Let your Reolink camera speak – straight from Home Assistant.</strong><br>
+  A maintained community fork for two-way audio (talkback) on Reolink cameras.
+</p>
 
-[![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://hacs.xyz/)
-[![Tests](https://github.com/magicx78/reolink_talk/actions/workflows/tests.yaml/badge.svg)](https://github.com/magicx78/reolink_talk/actions/workflows/tests.yaml)
+<p align="center">
+  <a href="https://github.com/magicx78/reolink_talk/releases/latest"><img src="https://img.shields.io/github/v/release/magicx78/reolink_talk?label=RELEASE&amp;color=aaff00&amp;labelColor=060412" alt="Latest release"></a>
+  <a href="https://github.com/magicx78/reolink_talk"><img src="https://img.shields.io/badge/HACS-CUSTOM-aaff00?labelColor=060412" alt="HACS custom repository"></a>
+  <a href="https://github.com/magicx78/reolink_talk/actions/workflows/tests.yaml"><img src="https://img.shields.io/github/actions/workflow/status/magicx78/reolink_talk/tests.yaml?branch=main&amp;label=TESTS&amp;labelColor=060412&amp;color=00ffaa" alt="Tests"></a>
+  <a href="https://github.com/magicx78/reolink_talk/issues"><img src="https://img.shields.io/badge/COMMUNITY-WELCOME-ff0088?labelColor=060412" alt="Community welcome"></a>
+</p>
 
+<p align="center">
+  <a href="#01--at-a-glance">Overview</a> ·
+  <a href="#03--installation">Installation</a> ·
+  <a href="#04--configuration--usage">Usage</a> ·
+  <a href="#06--debug-logging--troubleshooting">Troubleshooting</a> ·
+  <a href="https://github.com/magicx78/reolink_talk/blob/main/CHANGELOG.md">Changelog</a>
+</p>
+
+---
+
+> [!IMPORTANT]
 > **Maintained fork** of [joeblack2k/reolink_talk](https://github.com/joeblack2k/reolink_talk).
 > The upstream project is no longer maintained; this fork fixes the crash on
 > current Home Assistant / Python 3.13+ installs (upstream
@@ -13,14 +33,20 @@
 > All credit for the original implementation goes to
 > [@joeblack2k](https://github.com/joeblack2k) (MIT license).
 
-Expose Reolink cameras that support **two-way audio** as `media_player` entities, so you can play:
+## `01 /` At a glance
 
-- MP3/WAV files (local media or URLs)
-- Home Assistant TTS output (anything that resolves to audio)
+**Reolink Talk** exposes Reolink cameras that support **two-way audio** as `media_player` entities, so you can play sound through the camera speaker. It piggybacks on the **official Reolink integration** for credentials and device selection, but it **does not depend on go2rtc, Frigate, or Docker** for talkback.
 
-This integration piggybacks on the **official Reolink integration** for credentials and device selection, but it **does not depend on go2rtc, Frigate, or Docker** for talkback.
+| | What you get |
+| :--- | :--- |
+| 🔊 **A talk player per camera** | One `media_player` per selected Reolink config entry, shown as "Reolink Talk &lt;camera title&gt;". |
+| 🗣️ **TTS** | Home Assistant TTS output (anything that resolves to audio). |
+| 🎵 **Audio files** | MP3/WAV files from local media or URLs, also via the media browser. |
+| 🎚️ **Volume** | Software volume; some camera models may also support hardware speak volume. |
+| ⏹️ **Stop** | Abort a running announcement with `media_player.media_stop` or the play/pause button. |
+| 🧩 **No extra stack** | No go2rtc, Frigate or Docker needed for talkback. |
 
-## Fixed in this fork
+## `02 /` Fixed in this fork
 
 | Upstream issue | Problem | Status |
 | --- | --- | --- |
@@ -28,31 +54,39 @@ This integration piggybacks on the **official Reolink integration** for credenti
 | [#1](https://github.com/joeblack2k/reolink_talk/issues/1) | HACS installation crashed (`zip_release` without `filename` in `hacs.json`) | ✅ fixed (v0.2.0, via upstream [PR #3](https://github.com/joeblack2k/reolink_talk/pull/3)) |
 | [#5](https://github.com/joeblack2k/reolink_talk/pull/5) | RLC-811A rejects TalkConfig with rspCode 421 when a stale talk session exists | ✅ fixed (v0.2.0, via upstream [PR #5](https://github.com/joeblack2k/reolink_talk/pull/5)) |
 
-## Install (HACS)
+## `03 /` Installation
 
-1. In HACS, open **⋮ → Custom repositories** and add
-   `https://github.com/magicx78/reolink_talk` with category **Integration**.
-2. Install **Reolink Talk (Two-Way Audio)**.
-3. Restart Home Assistant.
-4. Add the integration in Settings → Devices & Services.
-
-[![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start?domain=reolink_talk)
-
-Manual install: copy `custom_components/reolink_talk/` into your Home Assistant
-`config/custom_components/` directory and restart.
-
-## Requirements
+**Requirements**
 
 - Home Assistant with the **official Reolink integration** configured.
 - `ffmpeg` available in your Home Assistant environment (used to decode/transcode audio before sending).
 
-## Configuration
+### Via HACS
+
+[![Open the repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=magicx78&repository=reolink_talk&category=integration)
+
+1. Use the button, or in HACS open **⋮ → Custom repositories** and add
+   `https://github.com/magicx78/reolink_talk` with category **Integration**.
+2. Install **Reolink Talk (Two-Way Audio)**.
+3. Restart Home Assistant.
+4. Add the integration in **Settings → Devices & Services**.
+
+[![Add Integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start?domain=reolink_talk)
+
+### Manual
+
+Copy `custom_components/reolink_talk/` into your Home Assistant
+`config/custom_components/` directory and restart.
+
+## `04 /` Configuration & usage
+
+### ⚙️ Configuration
 
 The config flow needs no input — it piggybacks on the official Reolink
 integration. Via **Configure** (options) you can select which Reolink config
 entries get a talk `media_player` and which camera channel to use (default 0).
 
-## Usage
+### ▶️ Usage
 
 After setup, you will get one `media_player` per selected Reolink config entry:
 
@@ -66,7 +100,7 @@ You can:
 - Abort a running announcement with `media_player.media_stop` (or the
   play/pause button on a media player card).
 
-### Note on media player cards
+### 🎛️ Note on media player cards
 
 This entity is an **announcement player**: it speaks whatever `play_media`
 or TTS hands it. It supports `PLAY_MEDIA`, `VOLUME_SET`, `BROWSE_MEDIA`,
@@ -86,7 +120,7 @@ entity: media_player.reolink_talk_<camera>
 toggle_power: false
 ```
 
-### Example: TTS to the camera speaker
+### 🗣️ Example: TTS to the camera speaker
 
 ```yaml
 action: tts.speak
@@ -97,7 +131,7 @@ data:
   message: "Paket bitte vor die Tür legen"
 ```
 
-### Example: play a local file
+### 🎵 Example: play a local file
 
 ```yaml
 action: media_player.play_media
@@ -108,16 +142,16 @@ data:
   media_content_id: media-source://media_source/local/doorbell.mp3
 ```
 
-## Compatible Cameras
+## `05 /` Compatible cameras
 
 This integration only works for cameras that expose Reolink **TalkAbility** with `audioType=adpcm` via the Baichuan protocol (that is what the official Reolink app uses for talkback).
 
-### Confirmed Working
+### ✅ Confirmed working
 
 - Reolink **Video Doorbell series** (tested on a doorbell in the upstream author's setup)
 - Reolink **RLC-811A** (community-tested, needs the 421 fix included in this fork)
 
-### Expected To Work (Needs Community Confirmation)
+### 🧪 Expected to work (needs community confirmation)
 
 In general, models that support **Two-Way Audio** in the official Reolink app/client are good candidates, as long as they are set up as standalone devices in Home Assistant (not behind an NVR/Home Hub limitation) and expose ADPCM TalkAbility.
 
@@ -129,9 +163,9 @@ Important caveats from Reolink:
 
 - If a camera is connected to an NVR, two-way audio may not be usable in some configurations. See: [Introduction to Two-Way Audio](https://support.reolink.com/hc/en-us/articles/900000600906-Introduction-to-Two-Way-Audio/).
 
-If you test a model successfully, please open a GitHub issue/PR and add it to the "Confirmed Working" list (include your model name and whether it is PoE/WiFi/battery).
+If you test a model successfully, please open a GitHub issue/PR and add it to the "Confirmed working" list (include your model name and whether it is PoE/WiFi/battery).
 
-## Stability / Compatibility Notes
+### 📌 Stability / compatibility notes
 
 - Cameras are only usable for talkback if the device reports `TalkAbility` with `audioType=adpcm`.
 - Firmware differences exist. This integration tries to pick `FDX` + `mixAudioStream` automatically when supported.
@@ -141,7 +175,9 @@ If you test a model successfully, please open a GitHub issue/PR and add it to th
   A defensive `str`-accepting signature in `reolink_aio._aes_encrypt` would be
   a nice upstream hardening, but is not required.
 
-## Debug logging
+## `06 /` Debug logging & troubleshooting
+
+### 🪵 Debug logging
 
 ```yaml
 logger:
@@ -149,18 +185,19 @@ logger:
     custom_components.reolink_talk: debug
 ```
 
-Debug logs show media/PCM/ADPCM sizes, the chosen Baichuan encryption type and
-payload types — never credentials or media URLs (TTS URLs can embed auth
-tokens).
+> [!NOTE]
+> Debug logs show media/PCM/ADPCM sizes, the chosen Baichuan encryption type and
+> payload types — never credentials or media URLs (TTS URLs can embed auth
+> tokens).
 
-## Troubleshooting
+### 🩺 Troubleshooting
 
 This repo includes two debug scripts (optional):
 
 - `scripts/reolink_talk_debug.py`: send a sine tone or a file to a specific camera using the same stored credentials as HA.
 - `scripts/reolink_talk_e2e_capture_test.py`: capture RTSP audio while sending talk to confirm speaker output is present.
 
-## Development
+## `07 /` Development
 
 ```bash
 python -m venv .venv
@@ -173,6 +210,22 @@ CI runs hassfest, HACS validation, ruff and pytest (Python 3.13/3.14) on every
 push and pull request, plus the same suite inside a real Home Assistant
 (`requirements-test-ha.txt` pins the exact HA release; needs Python >= 3.14).
 
-## License
+## `08 /` Contributing
 
-MIT. See `LICENSE`. Original work © [@joeblack2k](https://github.com/joeblack2k).
+- 🐛 **Found a bug?** [Open an issue](https://github.com/magicx78/reolink_talk/issues/new) and describe what happened.
+- 📷 **Tested another camera model?** Open an issue or PR so it can join the "Confirmed working" list.
+- 🔧 **Want to contribute code or docs?** A [pull request](https://github.com/magicx78/reolink_talk/pulls) is welcome.
+
+## `09 /` Links
+
+| | |
+| :--- | :--- |
+| 📝 **What changed** | [CHANGELOG.md](https://github.com/magicx78/reolink_talk/blob/main/CHANGELOG.md) |
+| 🐛 **Bugs & ideas** | [GitHub Issues](https://github.com/magicx78/reolink_talk/issues) |
+| 📦 **Versions** | [GitHub Releases](https://github.com/magicx78/reolink_talk/releases) |
+| 🧬 **Upstream project** | [joeblack2k/reolink_talk](https://github.com/joeblack2k/reolink_talk) |
+| ⚖️ **License** | MIT, see [LICENSE](LICENSE). Original work © [@joeblack2k](https://github.com/joeblack2k). |
+
+---
+
+<p align="center"><strong>OPEN SOURCE · VIBE CODING · COMMUNITY</strong><br>Built with curiosity. Made better together. 💚</p>
