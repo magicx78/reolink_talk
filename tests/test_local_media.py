@@ -4,9 +4,10 @@ PR 8 reads media-source://media_source/<dir_id>/<path>. Before it, this
 integration read media-source://media_source/local/<dir_id>/<path> (and
 .../local/<file> as dir_id "media", mapped to /config/media when HA has no
 "media" dir). Automations written for the old reading must keep working, and
-no candidate may lie outside its media directory (symlinks included). A
-reading that would leave its folder is skipped, not fatal: the other reading
-can still be valid.
+`..` and absolute paths can never take a candidate outside its media
+directory; symlinks placed inside a media folder are followed, as in Home
+Assistant's own media source. A reading that would leave its folder is
+skipped, not fatal: the other reading can still be valid.
 """
 
 from __future__ import annotations
@@ -127,8 +128,9 @@ def test_path_traversal_refused_via_config_media_fallback(dirs, monkeypatch):
 
 
 def _inside(paths, *folders):
-    roots = [os.path.realpath(folder) + os.sep for folder in folders]
-    return all(any(os.path.realpath(path).startswith(root) for root in roots) for path in paths)
+    """Lexical check (symlinks are not resolved, as in the code under test)."""
+    roots = [os.path.abspath(folder) + os.sep for folder in folders]
+    return all(any(os.path.abspath(path).startswith(root) for root in roots) for path in paths)
 
 
 def test_escaping_reading_is_skipped_when_other_reading_is_inside(dirs):
@@ -161,22 +163,28 @@ def test_double_slash_after_dir_uses_inside_reading(dirs):
     assert read_first_file(candidates) == b"SUB"
 
 
-def test_symlink_inside_media_dir_cannot_lead_outside(dirs, tmp_path):
-    """Never a path outside the media folders, never the secret's content."""
-    local, media = dirs
-    (local / "sneaky.mp3").symlink_to(tmp_path / "secret.mp3")
-    (local / "outside").symlink_to(tmp_path, target_is_directory=True)
-    media_dirs = {"local": str(local), "media": str(media)}
+def test_symlink_placed_inside_media_dir_is_followed(dirs, tmp_path):
+    """Like Home Assistant's own media source: a symlink the user put inside
+    the media folder (e.g. /media/nas -> /mnt/nas) is followed."""
+    local, _ = dirs
+    nas = tmp_path / "nas"
+    (nas / "chimes").mkdir(parents=True)
+    (nas / "chimes" / "front.mp3").write_bytes(b"NAS")
+    (local / "nas").symlink_to(nas, target_is_directory=True)
+    (local / "door.mp3").symlink_to(nas / "chimes" / "front.mp3")
+    media_dirs = {"local": str(local)}
 
+    assert _find(PREFIX + "local/nas/chimes/front.mp3", media_dirs) == b"NAS"
+    assert _find(PREFIX + "local/door.mp3", media_dirs) == b"NAS"
+    assert _find(PREFIX + "local/local/nas/chimes/front.mp3", media_dirs) == b"NAS"  # old reading
+
+
+def test_dotdot_next_to_a_symlink_is_still_refused(dirs, tmp_path):
+    """`..` is resolved on the path text, so it cannot climb out via a symlink."""
+    local, _ = dirs
+    (local / "nas").symlink_to(tmp_path / "nas_target", target_is_directory=True)
     with pytest.raises(ValueError, match="Invalid media path"):
-        local_media_candidates(PREFIX + "local/outside/secret.mp3", media_dirs)
-    # Here the other reading is inside (media/sneaky.mp3, local/local/sneaky.mp3)
-    # but does not exist, so the lookup ends in FileNotFoundError.
-    for rest in ("local/sneaky.mp3", "local/local/sneaky.mp3"):
-        candidates = local_media_candidates(PREFIX + rest, media_dirs)
-        assert _inside(candidates, local, media)
-        with pytest.raises(FileNotFoundError):
-            read_first_file(candidates)
+        local_media_candidates(PREFIX + "local/nas/../../secret.mp3", {"local": str(local)})
 
 
 def test_symlink_inside_media_dir_to_inside_is_fine(dirs):

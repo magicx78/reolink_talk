@@ -138,8 +138,9 @@ data:
 second `/local` is needed. Paths written for versions up to 0.3.3 (for example
 `media-source://media_source/local/local/doorbell.mp3` or
 `.../local/media/doorbell.mp3`) keep working: if the file is not found under
-the standard reading, the old one is tried. Paths can never leave the media
-folder.
+the standard reading, the old one is tried. `..` and absolute paths cannot
+leave the media folder; symlinks you place inside the media folder are
+followed, as in Home Assistant itself.
 
 ```yaml
 action: media_player.play_media

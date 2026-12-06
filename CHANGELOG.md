@@ -31,8 +31,9 @@ Takes in the outside pull requests #8 and #9, plus a maintenance pass
   (`.../local/local/x.mp3`, `.../local/media/x.mp3`, `.../local/x.mp3` meaning
   the `media` folder) keep working: if the file is not found under the
   standard reading, the old reading is tried. A reading that would leave its
-  media folder is skipped; no path outside a media folder is ever read,
-  symlinks included (a media folder that is itself a symlink still works).
+  media folder through `..` or an absolute path is skipped, and no such path
+  is ever read. Symlinks placed inside a media folder (e.g. a NAS share) are
+  followed, as in Home Assistant's own media source.
 - A failed or cancelled announcement drops and logs out the kept talk session,
   so the next one starts with a fresh login instead of hitting reolink-aio's
   15-second guard against repeated logins. The setup probe now runs under the

@@ -49,12 +49,13 @@ def _parse_legacy_local_media_id(media_id: str) -> tuple[str, str] | None:
 def _path_inside(base_dir: str, relative_path: str) -> str:
     """Join base_dir and relative_path; refuse anything that leaves base_dir.
 
-    Both sides are resolved with realpath: a symlink inside the media folder
-    cannot lead outside it, while a media folder that is itself a symlink
-    (e.g. /media -> /mnt/data/media) still works.
+    The check is on the path text (abspath normalises `..` and absolute
+    parts), so `..` and absolute paths cannot leave base_dir. Symlinks the
+    user placed inside the media folder (e.g. /media/nas -> /mnt/nas) are
+    followed, as in Home Assistant's own media source.
     """
-    base = os.path.realpath(str(base_dir))
-    path = os.path.realpath(os.path.join(base, relative_path))
+    base = os.path.abspath(str(base_dir))
+    path = os.path.abspath(os.path.join(base, relative_path))
     if path != base and not path.startswith(base + os.sep):
         raise ValueError("Invalid media path")
     return path
