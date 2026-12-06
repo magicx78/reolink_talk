@@ -6,3 +6,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+
+# Local environments and secrets
+.env
+venv/
+.claude/
+*.pyo

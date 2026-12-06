@@ -3,6 +3,59 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Maintenance pass (2026-12-06). No change to the integration code or to runtime
+behaviour. Checked against Home Assistant 2026.12.0 and reolink-aio 0.23.2.
+
+### Verified
+
+- Imports and APIs used by `talk.py`, `media_player.py` and `util.py` (including
+  the private `Baichuan._aes_encrypt`, `_connect_if_needed`, `_connection.send`,
+  `_mess_id` and `util.EncType` / `encrypt_baichuan` / `HEADER_MAGIC`) are
+  unchanged between reolink-aio 0.21.15 and 0.23.2. The suite passes with
+  reolink-aio 0.21.18 + Home Assistant 2026.10.4 (full harness) and with
+  reolink-aio 0.23.2 + Home Assistant 2026.12.0 (plain `pytest`; the harness
+  plugin cannot load 2026.12.0 yet). No Home Assistant deprecation warnings
+  originate from this integration. Not tested against a real camera.
+
+### Added
+
+- `.github/workflows/ha-compat.yaml`: weekly check against the newest Home
+  Assistant and reolink-aio (lint, API presence check including the private
+  reolink-aio attributes, tests); opens an issue labelled `ha-compat` when it
+  breaks.
+- `.github/workflows/release.yaml`: creates the GitHub release (and tag) from
+  `manifest.json` and the matching `CHANGELOG.md` section when that version has
+  no tag yet, after lint and the Home Assistant test suite pass.
+
+### Changed
+
+- CI: `actions/checkout` v4 -> v7, `actions/setup-python` v5 -> v7.
+- Test pins: `pytest-homeassistant-custom-component` 0.13.364 -> 0.13.375
+  (Home Assistant 2026.10.4), HA-job `reolink-aio` 0.21.15 -> 0.21.18 (what that
+  Home Assistant pins), lightweight-job `reolink-aio` 0.21.15 -> 0.23.2 (newest),
+  `ruff` pinned to 0.17.6 instead of `>=0.8` so CI does not break on a new
+  ruff release.
+- `pyproject.toml`: set `asyncio_default_fixture_loop_scope` to silence the
+  pytest-asyncio deprecation warning.
+- `.gitignore`: also ignore `.env`, `venv/`, `.claude/`, `*.pyo`.
+
+## [0.3.3] - 2026-11-10
+
+### Fixed
+
+- `media_player.volume_set` no longer raises on a Baichuan-only camera (HTTP
+  disabled): a failed HTTP login is now handled like an unsupported hardware
+  volume, the software volume is still applied. Regression test added.
+
+## [0.3.2] - 2026-10-02
+
+### Fixed
+
+- Compatibility with reolink-aio 0.21.17, which removed `baichuan.xmls`: the
+  talk extension XML header is now written inline.
+
 ## [0.3.1] - 2026-09-06
 
 Compatibility pass for Home Assistant 2026.9.1 (Python 3.14, reolink-aio 0.21.15).
