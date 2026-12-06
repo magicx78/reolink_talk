@@ -7,7 +7,8 @@
   - Decided: Logout of a dropped session is capped at 5 seconds (`TALK_HOST_LOGOUT_TIMEOUT`). This keeps a dead camera from holding
   - Decided: The setup probe stays awaited during entity setup but now holds the entity lock. A play issued during setup waits at
   - Decided: A `media_stop` aborts only the running announcement; queued ones still play. This is main's behaviour.
-- [ ] Änderung unabhängig prüfen  <!-- s2 -->
+- [x] Änderung unabhängig prüfen  <!-- s2 -->
+  - Decided: Reviewed the five commits plus the tests at HEAD (e4302c2 and cc6bf75 present, the URL-logging fix left out of review).
 - [ ] Hochladen und Testanleitung für die Kamera geben  <!-- s3 -->
 <!-- started: 1796538562343 -->
 <!-- session: 5aded16b-c06f-54fc-bae0-30f69e66d057 -->
