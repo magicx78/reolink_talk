@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-06
+
+### Fixed
+- Short clips (a chime, a one-word announcement) could be cut off or stay
+  silent since 0.4.0. The camera plays what it receives with a delay and drops
+  what it has not played yet when the talk session closes. Playback now sends
+  200 ms of silence first and keeps the session open for 0.8 s after the last
+  block; stop and pause still interrupt at once. Tested by the author on
+  RLC-840A, RLC-1240A, Duo 2V, Duo 3V and Video Doorbell PoE. Every
+  announcement therefore starts 0.2 s later and frees the camera 0.8 s later.
+  Thanks to @inventor7777 (#12).
+
 ## [0.4.0] - 2026-12-06
 
 Takes in the outside pull requests #8 and #9, plus a maintenance pass
