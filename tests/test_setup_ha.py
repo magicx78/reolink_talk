@@ -189,7 +189,9 @@ async def test_http_music_can_pause_announce_resume_and_stop(hass: HomeAssistant
             stopped.set()
 
     bc = SimpleNamespace(send=send_command)
-    camera_http = SimpleNamespace(login=AsyncMock(), set_volume=AsyncMock(), logout=AsyncMock())
+    camera_api = SimpleNamespace(supported=lambda ch, capability: capability == "volume_speak", set_volume=AsyncMock())
+    [camera_entry] = hass.config_entries.async_entries("reolink")
+    camera_entry.runtime_data = SimpleNamespace(host=SimpleNamespace(api=camera_api))
     clip_started = asyncio.Event()
     clip_states = []
 
@@ -201,7 +203,6 @@ async def test_http_music_can_pause_announce_resume_and_stop(hass: HomeAssistant
 
     try:
         with (
-            patch("reolink_aio.api.Host", return_value=camera_http),
             patch(
                 "custom_components.reolink_talk.media_player.ReolinkTalkPlayer._resolve_media_bytes",
                 AsyncMock(return_value=b"announcement"),
@@ -252,7 +253,7 @@ async def test_http_music_can_pause_announce_resume_and_stop(hass: HomeAssistant
                 ),
                 timeout=1,
             )
-            camera_http.set_volume.assert_awaited_once_with(0, volume_speak=50)
+            camera_api.set_volume.assert_awaited_once_with(0, volume_speak=50)
             assert hass.states.get(ENTITY_ID).attributes["volume_level"] == 0.5
             assert hass.states.get(ENTITY_ID).state == "playing"
             assert not close_http.is_set()

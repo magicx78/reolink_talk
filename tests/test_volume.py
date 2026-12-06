@@ -1,82 +1,68 @@
-"""Regression test: set_volume must not raise on cameras without HTTP (Baichuan only)."""
+"""Volume uses the official Reolink client's camera capabilities when available."""
 
 from __future__ import annotations
 
-import asyncio
-import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from reolink_aio.exceptions import ReolinkError
 
-pytest.importorskip("homeassistant.components.media_player")  # needs real HA (test-ha CI job)
+pytest.importorskip("homeassistant.components.media_player")
 
 from custom_components.reolink_talk.media_player import ReolinkTalkPlayer, ReolinkTarget  # noqa: E402
 
 
-class FakeReolinkError(Exception):
-    pass
-
-
-def _install_fake_reolink_aio(monkeypatch, host_cls) -> None:
-    exceptions = ModuleType("reolink_aio.exceptions")
-    exceptions.ReolinkError = FakeReolinkError
-    exceptions.NotSupportedError = type("NotSupportedError", (FakeReolinkError,), {})
-    exceptions.InvalidParameterError = type("InvalidParameterError", (FakeReolinkError,), {})
-    api = ModuleType("reolink_aio.api")
-    api.Host = host_cls
-    package = ModuleType("reolink_aio")
-    monkeypatch.setitem(sys.modules, "reolink_aio", package)
-    monkeypatch.setitem(sys.modules, "reolink_aio.api", api)
-    monkeypatch.setitem(sys.modules, "reolink_aio.exceptions", exceptions)
-
-
-def _make_player():
-    player = SimpleNamespace(
-        _target=ReolinkTarget(
-            host="camera.invalid",
-            http_port=None,
-            use_https=None,
-            port=9000,
-            username="u",
-            password="p",
-            title="t",
-            channel=0,
-        ),
-        _volume_lock=asyncio.Lock(),
-        hass=object(),
-        entity_id="media_player.test",
-        _attr_volume_level=None,
-        async_write_ha_state=lambda: None,
-    )
+def _make_player(entry) -> ReolinkTalkPlayer:
+    target = ReolinkTarget("camera.invalid", None, None, 9000, "u", "p", "Camera", 2)
+    hass = SimpleNamespace(config_entries=SimpleNamespace(async_get_entry=lambda entry_id: entry))
+    player = ReolinkTalkPlayer(hass, "camera-entry", target, "Camera")
+    player.entity_id = "media_player.test"
+    player.async_write_ha_state = lambda: None
     return player
 
 
-class LoginFailingHost:
-    logout_called = False
-
-    def __init__(self, **kwargs) -> None:
-        pass
-
-    async def login(self) -> None:
-        raise FakeReolinkError("HTTP disabled")
-
-    async def set_volume(self, channel, volume_speak=None) -> None:
-        raise AssertionError("set_volume must not be reached after a failed login")
-
-    async def logout(self) -> None:
-        LoginFailingHost.logout_called = True
-
-
-async def test_set_volume_survives_failed_http_login(monkeypatch):
-    _install_fake_reolink_aio(monkeypatch, LoginFailingHost)
-    monkeypatch.setitem(
-        sys.modules,
-        "homeassistant.helpers.aiohttp_client",
-        SimpleNamespace(async_get_clientsession=lambda hass: None),
+def _make_entry(*capabilities, error=None):
+    api = SimpleNamespace(
+        supported=lambda channel, capability: channel == 2 and capability in capabilities,
+        set_volume=AsyncMock(side_effect=error),
     )
-    player = _make_player()
+    return SimpleNamespace(runtime_data=SimpleNamespace(host=SimpleNamespace(api=api))), api
 
-    await ReolinkTalkPlayer.async_set_volume_level(player, 0.4)
 
-    assert player._attr_volume_level == pytest.approx(0.4)
-    assert LoginFailingHost.logout_called
+@pytest.mark.parametrize(
+    ("capabilities", "field"),
+    [(("volume", "volume_speak"), "volume_speak"), (("volume",), "volume")],
+)
+async def test_volume_uses_camera_with_no_additional_software_attenuation(capabilities, field):
+    entry, api = _make_entry(*capabilities)
+    player = _make_player(entry)
+
+    await player.async_set_volume_level(0.4)
+
+    api.set_volume.assert_awaited_once_with(2, **{field: 40})
+    assert player.volume_level == 0.4
+    assert player._software_volume() == 1
+
+
+@pytest.mark.parametrize("entry", [None, SimpleNamespace()])
+async def test_volume_uses_software_if_camera_integration_is_unavailable(entry):
+    player = _make_player(entry)
+
+    await player.async_set_volume_level(0)
+
+    assert player.volume_level == 0
+    assert player._software_volume() == 0
+
+
+async def test_volume_uses_software_if_camera_rejects_hardware_change():
+    entry, api = _make_entry("volume_speak")
+    player = _make_player(entry)
+    await player.async_set_volume_level(0.5)
+    assert player._software_volume() == 1
+
+    api.set_volume.side_effect = ReolinkError("camera rejected the update")
+    await player.async_set_volume_level(0.4)
+
+    api.set_volume.assert_awaited_with(2, volume_speak=40)
+    assert player._software_volume() == 0.4

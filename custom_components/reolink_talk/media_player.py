@@ -128,6 +128,7 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._attr_volume_level = 1.0
         self._lock = asyncio.Lock()
         self._volume_lock = asyncio.Lock()
+        self._hardware_volume_active = False
         self._last_ability = None
         # Set while an announcement is streaming; setting it aborts playback.
         self._cancel_playback: asyncio.Event | None = None
@@ -219,44 +220,42 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         return await media_source.async_browse_media(self.hass, media_content_id)
 
     async def async_set_volume_level(self, volume: float) -> None:
-        from homeassistant.helpers.aiohttp_client import async_get_clientsession
-        from reolink_aio.api import Host
-        from reolink_aio.exceptions import InvalidParameterError, NotSupportedError, ReolinkError
+        from reolink_aio.exceptions import ReolinkError
 
         volume = max(0.0, min(1.0, float(volume)))
         self._attr_volume_level = volume
         self.async_write_ha_state()
 
-        # Best-effort: some models expose "speak volume" control via the Reolink API,
-        # others do not. Software gain is also applied to the audio we send.
-        vol_0_100 = int(round(volume * 100))
-
         async with self._volume_lock:
-            host = Host(
-                host=self._target.host,
-                username=self._target.username,
-                password=self._target.password,
-                port=self._target.http_port,
-                use_https=self._target.use_https,
-                bc_port=self._target.port,
-                aiohttp_get_session_callback=lambda: async_get_clientsession(self.hass),
-            )
+            # Skip stale slider steps that accumulated during an earlier write.
+            if volume != self._attr_volume_level:
+                return
+            entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+            data = getattr(entry, "runtime_data", None)
+            if data is None:
+                self._hardware_volume_active = False
+                return
+
+            # HA's Reolink integration already knows the camera channels and
+            # capabilities. A newly logged-in Host has neither.
+            api = data.host.api
+            channel = self._target.channel
+            camera_volume = round(volume * 100)
             try:
-                try:
-                    await host.login()
-                    await host.set_volume(self._target.channel, volume_speak=vol_0_100)
-                except (NotSupportedError, InvalidParameterError, ReolinkError):
-                    # Do not fail the service call; software volume still applies.
-                    # This also covers a failed HTTP login (Baichuan-only cameras).
-                    _LOGGER.debug(
-                        "Camera does not support volume_speak control (%s); using software volume only",
-                        self.entity_id,
-                    )
-            finally:
-                try:
-                    await host.logout()
-                except Exception:  # best-effort
-                    pass
+                if api.supported(channel, "volume_speak"):
+                    await api.set_volume(channel, volume_speak=camera_volume)
+                elif api.supported(channel, "volume"):
+                    await api.set_volume(channel, volume=camera_volume)
+                else:
+                    self._hardware_volume_active = False
+                    return
+            except (ReolinkError, TimeoutError) as err:
+                self._hardware_volume_active = False
+                _LOGGER.debug(
+                    "Camera volume update failed on %s (%s); using software volume", self.entity_id, type(err).__name__
+                )
+            else:
+                self._hardware_volume_active = True
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
         """Replace streaming music explicitly, or queue a finite clip."""
@@ -579,7 +578,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         return host
 
     def _software_volume(self) -> float:
-        return 1.0 if self._attr_volume_level is None else float(self._attr_volume_level)
+        if self._hardware_volume_active or self._attr_volume_level is None:
+            return 1.0
+        return float(self._attr_volume_level)
 
     async def _play_bytes(
         self,
