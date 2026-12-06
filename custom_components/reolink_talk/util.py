@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 
 LOCAL_MEDIA_SOURCE_PREFIX = "media-source://media_source/"
 
@@ -20,9 +22,78 @@ def parse_local_media_source_id(media_id: str) -> tuple[str, str] | None:
     identifier = media_id.removeprefix(LOCAL_MEDIA_SOURCE_PREFIX)
     directory_id, separator, relative_path = identifier.partition("/")
     if not directory_id or not separator or not relative_path:
-        raise ValueError(f"Invalid local media-source ID: {media_id!r}")
+        # The ID is not echoed: error messages end up in the log.
+        raise ValueError("Invalid local media-source ID")
 
     return directory_id, relative_path
+
+
+# Reading used before PR 8: media-source://media_source/local/<dir_id>/<path>,
+# and .../local/<file> meant dir_id "media" (hard fallback /config/media).
+LEGACY_LOCAL_MEDIA_PREFIX = LOCAL_MEDIA_SOURCE_PREFIX + "local/"
+LEGACY_DEFAULT_DIR_ID = "media"
+LEGACY_MEDIA_DIR_FALLBACK = "/config/media"
+
+
+def _parse_legacy_local_media_id(media_id: str) -> tuple[str, str] | None:
+    """Return (dir_id, path) under the pre-PR-8 reading, or None."""
+    if not media_id.startswith(LEGACY_LOCAL_MEDIA_PREFIX):
+        return None
+    rest = media_id.removeprefix(LEGACY_LOCAL_MEDIA_PREFIX).lstrip("/")
+    directory_id, separator, relative_path = rest.partition("/")
+    if not separator:
+        return LEGACY_DEFAULT_DIR_ID, directory_id
+    return directory_id, relative_path
+
+
+def _path_inside(base_dir: str, relative_path: str) -> str:
+    """Join base_dir and relative_path; refuse anything that leaves base_dir."""
+    base = os.path.abspath(str(base_dir))
+    path = os.path.abspath(os.path.join(base, relative_path))
+    if path != base and not path.startswith(base + os.sep):
+        raise ValueError("Invalid media path")
+    return path
+
+
+def local_media_candidates(media_id: str, media_dirs: Mapping[str, str]) -> list[str] | None:
+    """Return the file paths a local media-source ID may mean, best first.
+
+    None if media_id is not a local media-source ID. The current reading
+    (``.../<dir_id>/<path>``) comes first, the pre-PR-8 reading second so old
+    automations keep working. Raises ValueError if any reading leaves its
+    media directory, or if no reading names a known media directory.
+    """
+    current = parse_local_media_source_id(media_id)
+    if current is None:
+        return None
+
+    candidates: list[str] = []
+    readings = ((current, False), (_parse_legacy_local_media_id(media_id), True))
+    for reading, legacy in readings:
+        if reading is None:
+            continue
+        directory_id, relative_path = reading
+        base_dir = media_dirs.get(directory_id)
+        if base_dir is None and legacy and directory_id == LEGACY_DEFAULT_DIR_ID:
+            base_dir = LEGACY_MEDIA_DIR_FALLBACK
+        if base_dir is None:
+            continue
+        path = _path_inside(base_dir, relative_path)
+        if path not in candidates:
+            candidates.append(path)
+
+    if not candidates:
+        raise ValueError("Unknown local media directory")
+    return candidates
+
+
+def read_first_file(paths: list[str]) -> bytes:
+    """Return the content of the first path that is a file (blocking I/O)."""
+    for path in paths:
+        if os.path.isfile(path):
+            with open(path, "rb") as file:
+                return file.read()
+    raise FileNotFoundError("Local media file not found")
 
 
 def ensure_bytes(value: bytes | bytearray | memoryview | str, *, name: str = "value") -> bytes:

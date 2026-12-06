@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from dataclasses import dataclass
 
 from homeassistant.components.media_player import (
@@ -17,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_CHANNEL, CONF_REOLINK_ENTRY_IDS, DEFAULT_CHANNEL, DOMAIN
 from .talk import ffmpeg_to_pcm_s16le, fetch_bytes, ima_adpcm_encode_dvi_blocks, parse_talk_ability, talk_playback
-from .util import parse_local_media_source_id
+from .util import local_media_candidates, read_first_file
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -256,28 +255,13 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
         # 1) Local media source (Home Assistant `media_dirs`). A URI such as
         # `media-source://media_source/local/doorbell.mp3` means directory ID
-        # `local`, relative path `doorbell.mp3`. Do not strip the directory ID:
-        # doing so was the reason this standard Home Assistant URI required an
-        # incorrect additional `/local` in this integration.
-        local_item = parse_local_media_source_id(media_id)
-        if local_item is not None:
-            dir_id, rel_path = local_item
-            try:
-                base_dir = self.hass.config.media_dirs[dir_id]
-            except (AttributeError, KeyError) as err:
-                raise ValueError(f"Unknown local media dir_id={dir_id!r} in {media_id!r}") from err
-
-            # Prevent path traversal.
-            base_dir = os.path.abspath(str(base_dir))
-            abs_path = os.path.abspath(os.path.join(base_dir, rel_path))
-            if not abs_path.startswith(base_dir + os.sep) and abs_path != base_dir:
-                raise ValueError("Invalid media path")
-
-            def _read() -> bytes:
-                with open(abs_path, "rb") as f:
-                    return f.read()
-
-            return await self.hass.async_add_executor_job(_read)
+        # `local`, relative path `doorbell.mp3`. The older reading of this
+        # integration (`.../local/<dir_id>/<path>`) is tried second, so
+        # automations written for it keep working. Both refuse path traversal.
+        media_dirs = getattr(self.hass.config, "media_dirs", None) or {}
+        candidates = local_media_candidates(media_id, media_dirs)
+        if candidates is not None:
+            return await self.hass.async_add_executor_job(read_first_file, candidates)
 
         # 2) Other media sources: ask HA to resolve to a URL.
         if media_id.startswith("media-source://"):
