@@ -213,6 +213,27 @@ async def test_talk_playback_streams_all_payloads_without_cancel(bc_modern):
     assert 11 in cmds  # stop talk
 
 
+async def test_talk_playback_can_stop_during_final_buffer_wait(bc_modern):
+    waiting = asyncio.Event()
+
+    class PlaybackCancel(asyncio.Event):
+        async def wait(self):
+            waiting.set()
+            return await super().wait()
+
+    cancel = PlaybackCancel()
+    playback = asyncio.create_task(talk_playback(bc_modern, 0, bytes(BLOCK), ABILITY, cancel=cancel))
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=1)
+        assert len(bc_modern._connection.sent_without_wait) == 1
+        assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201]
+    finally:
+        cancel.set()
+        await asyncio.wait_for(playback, timeout=0.25)
+
+    assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201, 11]
+
+
 async def test_talk_playback_cancel_set_upfront_sends_nothing(bc_modern):
     cancel = asyncio.Event()
     cancel.set()
@@ -284,6 +305,6 @@ async def test_talk_playback_sends_each_block_on_schedule(bc_modern, monkeypatch
 
     frame_duration = 1024 / 16000
     assert send_times == pytest.approx([0, frame_duration, 2 * frame_duration])
-    assert now == pytest.approx(3 * frame_duration)
+    assert now == pytest.approx(3 * frame_duration + 0.8)
     assert payloads == [bcmedia_adpcm_packet(block)] * 3
     assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201, 11]
