@@ -10,7 +10,7 @@
   - Decided: Conflict resolution for #12+#13: one 0.8 s tail for both clips and music, #12's lead-in stays in media_player for
   - Decided: Recommended merge order is #12 then #13 rebased — #12 is small and independently correct; #13 needs fixes and owner
 - [ ] PR 12 mergen und Version 0.4.1 veröffentlichen  <!-- s7 -->
-- [ ] PR 13 mit Korrekturen übernehmen: Lautstärke wählbar, Absicherung, Konflikt mit PR 12  <!-- s8 -->
+- [x] PR 13 mit Korrekturen übernehmen: Lautstärke wählbar, Absicherung, Konflikt mit PR 12  <!-- s8 -->
 - [ ] PR-13-Übernahme unabhängig prüfen und als Entwurf hochladen  <!-- s9 -->
 - [ ] Ergebnis mit inventor7777 teilen  <!-- s4 -->
 <!-- started: 1796591272821 -->
