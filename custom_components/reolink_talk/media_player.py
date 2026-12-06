@@ -397,6 +397,10 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 if error is None:
                     self._sync_camera_volume(confirmed_write=True)
                 else:
+                    # Forget the last camera value so the next camera report,
+                    # even an unchanged one, restores hardware mode and the
+                    # camera's real value instead of leaving software mode stuck.
+                    self._last_camera_volume = None
                     _LOGGER.debug(
                         "Camera volume update failed on %s (%s); using software volume",
                         self.entity_id,

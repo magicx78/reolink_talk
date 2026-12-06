@@ -178,16 +178,22 @@ async def test_camera_updates_do_not_overwrite_pending_slider_changes():
     assert player.volume_level == 0.72
 
 
-async def test_unchanged_camera_value_preserves_software_fallback():
-    entry, api = _make_entry("volume_speak", camera_volume=25)
+async def test_camera_report_after_failed_write_restores_hardware_volume():
+    """One failed write must not leave software mode stuck: the next camera
+    report (even with an unchanged value) restores hardware mode and shows
+    the camera's real value."""
+    entry, api = _make_entry("volume_speak", camera_volume=50)
     player = _make_player(entry)
     player._sync_camera_volume()
-    api.set_volume.side_effect = ReolinkError("camera rejected the update")
+    api.set_volume.side_effect = TimeoutError()
 
-    await player.async_set_volume_level(0.2)
-    player._sync_camera_volume()
-    assert player.volume_level == 0.2
-    assert player._software_volume() == 0.2
+    await player.async_set_volume_level(0.4)
+    assert player.volume_level == 0.4
+    assert player._software_volume() == 0.4  # until the camera reports again
+
+    player._sync_camera_volume()  # poll/push with the unchanged value 50
+    assert player.volume_level == 0.5
+    assert player._software_volume() == 1
 
     api.volume_speak.return_value = 45
     player._sync_camera_volume()
@@ -250,7 +256,7 @@ async def test_old_camera_write_cannot_settle_volume_after_reload(write_fails):
     assert player._software_volume() == 1
 
 
-async def test_poll_does_not_undo_fallback_after_overlapping_writes():
+async def test_failed_last_write_falls_back_until_the_camera_reports_again():
     entry, api = _make_entry("volume_speak", camera_volume=35)
     player = _make_player(entry)
     player._sync_camera_volume()
@@ -272,11 +278,14 @@ async def test_poll_does_not_undo_fallback_after_overlapping_writes():
     await asyncio.sleep(0)
     release.set()
     await asyncio.gather(first, last)
-    player._sync_camera_volume()
-
-    assert api.volume_speak(2) == 60
     assert player.volume_level == 0.2
     assert player._software_volume() == 0.2
+
+    # The next camera report shows the camera's real value in hardware mode.
+    player._sync_camera_volume()
+    assert api.volume_speak(2) == 60
+    assert player.volume_level == 0.6
+    assert player._software_volume() == 1
 
 
 async def test_canceling_the_latest_slider_step_preserves_the_previous_pending_request():
