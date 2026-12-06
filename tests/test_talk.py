@@ -22,6 +22,7 @@ from custom_components.reolink_talk.talk import (
     bcmedia_adpcm_packet,
     ima_adpcm_encode_dvi_blocks,
     send_talk_binary,
+    stream_adpcm,
     talk_binary_payload,
     talk_playback,
 )
@@ -281,7 +282,8 @@ def test_bcmedia_adpcm_frame_matches_official_gateway():
     assert bcmedia_adpcm_packet(block) == bytes.fromhex("303177620802080200010200") + block
 
 
-async def test_talk_playback_sends_each_block_on_schedule(bc_modern, monkeypatch):
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_talk_playback_sends_each_block_on_schedule(bc_modern, monkeypatch, streaming):
     now = 0.0
     send_times = []
     payloads = []
@@ -301,10 +303,75 @@ async def test_talk_playback_sends_each_block_on_schedule(bc_modern, monkeypatch
     monkeypatch.setattr(talk, "send_talk_binary", send)
 
     block = bytes(BLOCK)
-    await talk_playback(bc_modern, 0, block * 3, ABILITY)
+
+    async def stream_blocks():
+        for _ in range(3):
+            yield block
+
+    await talk_playback(bc_modern, 0, stream_blocks() if streaming else block * 3, ABILITY)
 
     frame_duration = 1024 / 16000
     assert send_times == pytest.approx([0, frame_duration, 2 * frame_duration])
     assert now == pytest.approx(3 * frame_duration + 0.8)
     assert payloads == [bcmedia_adpcm_packet(block)] * 3
+    assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201, 11]
+
+
+async def test_stream_adpcm_matches_finite_encoder_across_chunks():
+    pcm = struct.pack("<3001h", *(2500 if i % 11 else -3000 for i in range(3001)))
+    reader = asyncio.StreamReader()
+    reader.feed_data(pcm[:101])
+    reader.feed_data(pcm[101:])
+    reader.feed_eof()
+
+    blocks = [
+        block async for block in stream_adpcm(reader, full_block_size=BLOCK, sample_rate=16000, get_volume=lambda: 1.0)
+    ]
+
+    assert all(len(block) == BLOCK for block in blocks)
+    assert b"".join(blocks) == ima_adpcm_encode_dvi_blocks(bytes(6400) + pcm, full_block_size=BLOCK)
+
+
+async def test_stream_adpcm_applies_new_volume_to_the_next_block():
+    pcm = struct.pack("<2048h", *([2500, -3000] * 1024))
+    reader = asyncio.StreamReader()
+    reader.feed_data(pcm)
+    reader.feed_eof()
+    volume = 1.0
+    blocks = stream_adpcm(reader, full_block_size=BLOCK, sample_rate=5120, get_volume=lambda: volume)
+
+    # At this sample rate, the 200 ms lead-in is exactly one block.
+    lead_in = await anext(blocks)
+    first = await anext(blocks)
+    volume = 0.5
+    second = await anext(blocks)
+
+    expected = bytes(2048) + pcm[:2048] + struct.pack("<1024h", *([1250, -1500] * 512))
+    assert lead_in + first + second == ima_adpcm_encode_dvi_blocks(expected, full_block_size=BLOCK)
+    assert [block async for block in blocks] == []
+
+
+async def test_cancelling_during_talk_stop_still_releases_camera(bc_modern):
+    closing = asyncio.Event()
+    finish = asyncio.Event()
+    original_send = bc_modern.send
+
+    async def send(*, cmd_id, **kwargs):
+        if cmd_id == 11:
+            closing.set()
+            await finish.wait()
+        return await original_send(cmd_id=cmd_id, **kwargs)
+
+    bc_modern.send = send
+    playback = asyncio.create_task(talk_playback(bc_modern, 0, b"", ABILITY))
+    try:
+        await asyncio.wait_for(closing.wait(), timeout=1)
+        playback.cancel()
+        await asyncio.sleep(0)
+        assert not playback.done()
+    finally:
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(playback, timeout=1)
+
     assert [cmd for cmd, *_ in bc_modern.sent_cmds] == [201, 11]
