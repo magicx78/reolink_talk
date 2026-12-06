@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Final
 from urllib.parse import urlparse
 
+import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import get_url
@@ -219,6 +220,10 @@ def talk_binary_payload(
     return out
 
 
+class MediaFetchError(RuntimeError):
+    """Media download failed. The message never contains the URL."""
+
+
 async def fetch_bytes(hass: HomeAssistant, url: str) -> bytes:
     session = async_get_clientsession(hass)
     fetch_url = url
@@ -247,9 +252,15 @@ async def fetch_bytes(hass: HomeAssistant, url: str) -> bytes:
         # Best-effort; fall back to raw URL.
         pass
 
-    async with session.get(fetch_url, allow_redirects=True) as resp:
-        resp.raise_for_status()
-        return await resp.read()
+    try:
+        async with session.get(fetch_url, allow_redirects=True) as resp:
+            resp.raise_for_status()
+            return await resp.read()
+    except aiohttp.ClientResponseError as err:
+        # aiohttp error texts contain the (signed) URL; keep it out of the log.
+        raise MediaFetchError(f"Media download failed: HTTP {err.status}") from None
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise MediaFetchError(f"Media download failed: {type(err).__name__}") from None
 
 
 async def ffmpeg_to_adpcm_wav(

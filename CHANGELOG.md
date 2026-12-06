@@ -38,6 +38,10 @@ Takes in the outside pull requests #8 and #9, plus a maintenance pass
   entity lock, so an early `play_media` waits for it.
 - The `play_media` error log no longer contains the media ID (TTS and media
   URLs can carry auth tokens).
+- A failed media download no longer logs the download URL: aiohttp's error
+  text (which contains the signed Home Assistant URL with its auth token) is
+  replaced by a plain `Media download failed: HTTP <status>` or the error
+  class name.
 
 ### Verified
 
