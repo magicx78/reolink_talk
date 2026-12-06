@@ -351,3 +351,71 @@ async def test_http_music_can_pause_announce_resume_and_stop(hass: HomeAssistant
         finish_stop.set()
         unsubscribe()
         close_http.set()
+
+
+async def test_http_pause_before_first_audio_can_resume_without_reopening_source(
+    hass: HomeAssistant, setup_integration
+):
+    pcm = asyncio.StreamReader()
+    reading = asyncio.Event()
+    source_closed = asyncio.Event()
+    sent = asyncio.Event()
+    read = pcm.read
+
+    async def tracked_read(size):
+        reading.set()
+        return await read(size)
+
+    pcm.read = tracked_read
+
+    @asynccontextmanager
+    async def stream(*args, **kwargs):
+        try:
+            yield pcm
+        finally:
+            source_closed.set()
+
+    camera = SimpleNamespace(send=AsyncMock())
+
+    async def control(service, **data):
+        await asyncio.wait_for(
+            hass.services.async_call(MP_DOMAIN, service, {"entity_id": ENTITY_ID, **data}, blocking=True),
+            timeout=2,
+        )
+
+    with (
+        patch("custom_components.reolink_talk.media_player.stream_pcm", side_effect=stream) as open_stream,
+        patch(
+            "custom_components.reolink_talk.media_player.ReolinkTalkPlayer._logged_in_talk_host",
+            AsyncMock(return_value=SimpleNamespace(baichuan=camera)),
+        ),
+        patch(
+            "custom_components.reolink_talk.talk.send_talk_binary",
+            AsyncMock(side_effect=lambda *args, **kwargs: sent.set()),
+        ),
+    ):
+        try:
+            await control(
+                "play_media",
+                media_content_id="http://ma.example.test/flow.mp3",
+                media_content_type="music",
+                enqueue="replace",
+            )
+            await asyncio.wait_for(reading.wait(), timeout=1)
+            await control("media_pause")
+            assert hass.states.get(ENTITY_ID).state == "paused"
+            camera.send.assert_not_awaited()
+
+            pcm.feed_data(bytes(2048))
+            await asyncio.sleep(0)
+            assert not sent.is_set()
+            assert not source_closed.is_set()
+
+            await control("media_play")
+            await asyncio.wait_for(sent.wait(), timeout=1)
+            assert hass.states.get(ENTITY_ID).state == "playing"
+            open_stream.assert_called_once()
+        finally:
+            await control("media_stop")
+        assert source_closed.is_set()
+        assert hass.states.get(ENTITY_ID).state == "idle"

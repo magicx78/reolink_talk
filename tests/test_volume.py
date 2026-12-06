@@ -58,7 +58,7 @@ async def test_volume_uses_camera_with_no_additional_software_attenuation(capabi
     assert player._software_volume() == 1
 
 
-@pytest.mark.parametrize("entry", [None, SimpleNamespace()])
+@pytest.mark.parametrize("entry", [None, SimpleNamespace(state=ConfigEntryState.NOT_LOADED)])
 async def test_volume_uses_software_if_camera_integration_is_unavailable(entry):
     player = _make_player(entry)
 
@@ -157,3 +157,127 @@ async def test_unchanged_camera_value_preserves_software_fallback():
     player._sync_camera_volume()
     assert player.volume_level == 0.45
     assert player._software_volume() == 1
+
+
+async def test_camera_reload_restores_authoritative_volume_even_if_it_did_not_change():
+    entry, old_api = _make_entry("volume_speak", camera_volume=35)
+    player = _make_player(entry)
+    player._bind_camera_volume()
+    assert player.volume_level == 0.35
+    assert player._software_volume() == 1
+
+    entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+    player._bind_camera_volume()
+    await player.async_set_volume_level(0.2)
+    old_api.set_volume.assert_not_awaited()
+    assert player.volume_level == 0.2
+    assert player._software_volume() == 0.2
+
+    replacement, new_api = _make_entry("volume_speak", camera_volume=35)
+    entry.runtime_data = replacement.runtime_data
+    entry.state = ConfigEntryState.LOADED
+    player._bind_camera_volume()
+    new_api.set_volume.assert_not_awaited()
+    assert player.volume_level == 0.35
+    assert player._software_volume() == 1
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_old_camera_write_cannot_settle_volume_after_reload(write_fails):
+    entry, old_api = _make_entry("volume_speak", camera_volume=35)
+    player = _make_player(entry)
+    player._bind_camera_volume()
+    writing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(*args, **kwargs):
+        writing.set()
+        await release.wait()
+        if write_fails:
+            raise ReolinkError("old connection stopped")
+
+    old_api.set_volume.side_effect = write
+    request = asyncio.create_task(player.async_set_volume_level(0.2))
+    await writing.wait()
+    entry.state = ConfigEntryState.UNLOAD_IN_PROGRESS
+    player._bind_camera_volume()
+    replacement, new_api = _make_entry("volume_speak", camera_volume=55)
+    entry.runtime_data = replacement.runtime_data
+    entry.state = ConfigEntryState.LOADED
+    player._bind_camera_volume()
+
+    release.set()
+    await request
+
+    new_api.set_volume.assert_not_awaited()
+    assert player.volume_level == 0.55
+    assert player._software_volume() == 1
+
+
+async def test_poll_does_not_undo_fallback_after_overlapping_writes():
+    entry, api = _make_entry("volume_speak", camera_volume=35)
+    player = _make_player(entry)
+    player._sync_camera_volume()
+    writing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(channel, *, volume_speak):
+        if volume_speak == 20:
+            raise ReolinkError("camera rejected the update")
+        writing.set()
+        await release.wait()
+        api.volume_speak.return_value = volume_speak
+        player._sync_camera_volume()
+
+    api.set_volume.side_effect = write
+    first = asyncio.create_task(player.async_set_volume_level(0.6))
+    await writing.wait()
+    last = asyncio.create_task(player.async_set_volume_level(0.2))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, last)
+    player._sync_camera_volume()
+
+    assert api.volume_speak(2) == 60
+    assert player.volume_level == 0.2
+    assert player._software_volume() == 0.2
+
+
+async def test_canceling_the_latest_slider_step_preserves_the_previous_pending_request():
+    entry, api = _make_entry("volume_speak", camera_volume=35)
+    player = _make_player(entry)
+    player._sync_camera_volume()
+    writing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def write(channel, *, volume_speak):
+        writing.set()
+        await release.wait()
+        api.volume_speak.return_value = volume_speak
+
+    api.set_volume.side_effect = write
+    first = asyncio.create_task(player.async_set_volume_level(0.35))
+    await writing.wait()
+    previous = asyncio.create_task(player.async_set_volume_level(0.72))
+    newest = asyncio.create_task(player.async_set_volume_level(0.80))
+    await asyncio.sleep(0)
+    newest.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await newest
+    assert player.volume_level == 0.72
+
+    release.set()
+    await asyncio.gather(first, previous)
+
+    api.set_volume.assert_awaited_with(2, volume_speak=72)
+    assert player.volume_level == 0.72
+
+
+async def test_camera_without_cached_speaker_field_does_not_fail_volume_binding():
+    entry, api = _make_entry("volume")
+    api.volume.side_effect = KeyError("volume")
+    player = _make_player(entry)
+    player._bind_camera_volume()
+
+    assert player.volume_level == 1
+    api.set_volume.assert_not_awaited()

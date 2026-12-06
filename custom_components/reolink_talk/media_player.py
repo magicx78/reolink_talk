@@ -131,7 +131,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._volume_lock = asyncio.Lock()
         self._hardware_volume_active = False
         self._last_camera_volume: int | None = None
-        self._volume_writes = 0
+        self._settled_volume = 1.0
+        self._volume_requests: dict[object, float] = {}
         self._unsubscribe_camera_volume: Callable[[], None] | None = None
         self._last_ability = None
         # Set while an announcement is streaming; setting it aborts playback.
@@ -233,6 +234,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         if self._unsubscribe_camera_volume is not None:
             self._unsubscribe_camera_volume()
             self._unsubscribe_camera_volume = None
+        self._last_camera_volume = None
+        self._hardware_volume_active = False
 
     @callback
     def _bind_camera_volume(self) -> None:
@@ -260,6 +263,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
     def _camera_volume_control(self):
         entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+        if entry is None or entry.state is not ConfigEntryState.LOADED:
+            return None
         if (data := getattr(entry, "runtime_data", None)) is None:
             return None
         api = data.host.api
@@ -269,54 +274,71 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         return None
 
     @callback
+    def _publish_volume(self) -> None:
+        # Show the latest pending request without losing the settled value.
+        volume = next(reversed(self._volume_requests.values()), self._settled_volume)
+        if self._attr_volume_level != volume:
+            self._attr_volume_level = volume
+            self.async_write_ha_state()
+
+    @callback
     def _sync_camera_volume(self, *, confirmed_write: bool = False) -> None:
-        if self._volume_writes or (control := self._camera_volume_control()) is None:
+        if (control := self._camera_volume_control()) is None:
             return
         api, setting = control
-        camera_volume = getattr(api, setting)(self._target.channel)
+        try:
+            camera_volume = getattr(api, setting)(self._target.channel)
+        except KeyError:
+            # Some firmware advertises an audio config without a speaker volume.
+            return
         if camera_volume is None or (not confirmed_write and camera_volume == self._last_camera_volume):
             return
         self._last_camera_volume = camera_volume
         self._hardware_volume_active = True
-        volume = camera_volume / 100
-        if self._attr_volume_level != volume:
-            self._attr_volume_level = volume
-            self.async_write_ha_state()
+        self._settled_volume = camera_volume / 100
+        self._publish_volume()
 
     async def async_set_volume_level(self, volume: float) -> None:
         from reolink_aio.exceptions import ReolinkError
 
         volume = max(0.0, min(1.0, float(volume)))
-        self._volume_writes += 1
-        self._attr_volume_level = volume
-        self.async_write_ha_state()
+        request = object()
+        self._volume_requests[request] = volume
+        self._publish_volume()
 
-        confirmed = False
         try:
             async with self._volume_lock:
-                # Skip stale slider steps that accumulated during an earlier write.
-                if volume != self._attr_volume_level:
+                # Skip slider steps superseded by a still-pending request.
+                if next(reversed(self._volume_requests)) is not request:
                     return
                 if (control := self._camera_volume_control()) is None:
                     self._hardware_volume_active = False
+                    self._settled_volume = volume
                     return
+
                 api, setting = control
+                error = None
                 try:
                     await api.set_volume(self._target.channel, **{setting: round(volume * 100)})
                 except (ReolinkError, TimeoutError) as err:
-                    self._hardware_volume_active = False
+                    error = err
+
+                # A reload can replace the native client during the write.
+                if self._camera_volume_control() != control:
+                    return
+                self._settled_volume = volume
+                self._hardware_volume_active = error is None
+                if error is None:
+                    self._sync_camera_volume(confirmed_write=True)
+                else:
                     _LOGGER.debug(
                         "Camera volume update failed on %s (%s); using software volume",
                         self.entity_id,
-                        type(err).__name__,
+                        type(error).__name__,
                     )
-                else:
-                    self._hardware_volume_active = True
-                    confirmed = True
         finally:
-            self._volume_writes -= 1
-            if confirmed:
-                self._sync_camera_volume(confirmed_write=True)
+            del self._volume_requests[request]
+            self._publish_volume()
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
         """Replace streaming music explicitly, or queue a finite clip."""
