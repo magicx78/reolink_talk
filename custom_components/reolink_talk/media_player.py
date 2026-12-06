@@ -23,6 +23,9 @@ _LOGGER = logging.getLogger(__name__)
 # Upper bound for logging out a dropped talk Host. The entity lock is held
 # meanwhile; a dead camera must not block the next announcement for long.
 TALK_HOST_LOGOUT_TIMEOUT = 5.0
+# Upper bound for entity removal waiting on a running announcement to close
+# its talk session (which may itself drop the Host, see above).
+REMOVAL_LOCK_TIMEOUT = TALK_HOST_LOGOUT_TIMEOUT + 5.0
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,8 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         # Creating and logging into a new Host for every short announcement was
         # a significant part of the audible start delay.
         self._talk_host = None
+        # Set on removal: queued and later play_media calls do nothing.
+        self._removed = False
 
     async def async_added_to_hass(self) -> None:
         # Lightweight, best-effort probe to decide if the camera supports talk.
@@ -132,10 +137,27 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                 await self._drop_talk_host()
 
     async def async_will_remove_from_hass(self) -> None:
-        """Cancel playback and release the warm Baichuan session on unload."""
+        """Cancel playback and release the warm Baichuan session on unload.
+
+        Waits (bounded) for the running announcement to close its talk session
+        first: logging out underneath it would let its closing cmd 11 log in
+        again on a new connection that nobody owns.
+        """
+        self._removed = True
         if self._cancel_playback is not None:
             self._cancel_playback.set()
-        await self._drop_talk_host()
+        locked = False
+        try:
+            async with asyncio.timeout(REMOVAL_LOCK_TIMEOUT):
+                await self._lock.acquire()
+            locked = True
+        except TimeoutError:
+            _LOGGER.debug("Removal of %s: announcement did not stop in time, logging out anyway", self.entity_id)
+        try:
+            await self._drop_talk_host()
+        finally:
+            if locked:
+                self._lock.release()
 
     async def _drop_talk_host(self) -> None:
         """Forget the kept Host and log it out (best effort, time-bounded).
@@ -209,6 +231,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         queues it); only media_stop/media_pause abort a running one.
         """
         async with self._lock:
+            if self._removed:
+                _LOGGER.debug("play_media on removed %s ignored", self.entity_id)
+                return
             cancel = asyncio.Event()
             self._cancel_playback = cancel
             try:
@@ -284,6 +309,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
 
     def _get_talk_host(self):
         """Return the persistent Host used for all talk sessions."""
+        if self._removed:
+            # Never open a session nobody will log out.
+            raise RuntimeError("Reolink Talk entity was removed")
         if self._talk_host is None:
             from homeassistant.helpers.aiohttp_client import async_get_clientsession
             from reolink_aio.api import Host

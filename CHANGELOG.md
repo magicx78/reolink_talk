@@ -37,6 +37,10 @@ Takes in the outside pull requests #8 and #9, plus a maintenance pass
   so the next one starts with a fresh login instead of hitting reolink-aio's
   15-second guard against repeated logins. The setup probe now runs under the
   entity lock, so an early `play_media` waits for it.
+- Removing the entity (unload, reload, Home Assistant shutdown) leaves no
+  camera talk session open: it stops the running announcement, waits (at most
+  10 s) for it to close its talk session, then logs out. Announcements still
+  queued at that moment are dropped instead of opening a new session.
 - The `play_media` error log no longer contains the media ID (TTS and media
   URLs can carry auth tokens).
 - A failed media download no longer logs the download URL: aiohttp's error

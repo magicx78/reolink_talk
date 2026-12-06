@@ -88,6 +88,9 @@ class FakeHost:
         self.logout_calls += 1
         if FakeHost.hang_logout:
             await asyncio.Event().wait()
+        # Like reolink_aio: logged out, and the 15 s login guard is reset.
+        self.baichuan.logged_in = False
+        self.baichuan.login_attempts = 0
 
 
 @pytest.fixture(autouse=True)
@@ -345,6 +348,96 @@ async def test_removal_cancels_playback_and_logs_out_host(monkeypatch):
 
     assert player._talk_host is None
     assert FakeHost.instances[0].logout_calls == 1
+
+
+async def test_queued_play_at_removal_does_not_play_or_build_a_host(monkeypatch):
+    """A play waiting on the lock at removal returns without a new Host."""
+    player = _make_player()
+    _stub_resolve(player)
+    started = asyncio.Event()
+    streams = []
+
+    async def talk_until_cancelled(bc, channel, adpcm_bytes, ability, *, block_align=None, cancel=None):
+        streams.append(bc)
+        started.set()
+        await cancel.wait()
+
+    async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+        return b"\x00\x00" * 1024
+
+    monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+    monkeypatch.setattr(mp, "talk_playback", talk_until_cancelled)
+
+    first = asyncio.create_task(player.async_play_media("music", "one"))
+    await started.wait()
+    queued = asyncio.create_task(player.async_play_media("music", "two"))
+    await asyncio.sleep(0)
+
+    await player.async_will_remove_from_hass()
+    await asyncio.wait_for(asyncio.gather(first, queued), timeout=1)
+    await player.async_play_media("music", "after removal")
+
+    assert len(streams) == 1
+    assert [host.logout_calls for host in FakeHost.instances] == [1]
+    assert player._talk_host is None
+
+
+async def test_removal_waits_for_stream_to_close_before_logout(monkeypatch):
+    """talk_playback's closing cmd 11 must not log the session in again
+    after removal logged it out (reolink_aio's send() re-logs in)."""
+    player = _make_player()
+    _stub_resolve(player)
+    started = asyncio.Event()
+
+    async def talk_with_closing_command(bc, channel, adpcm_bytes, ability, *, block_align=None, cancel=None):
+        started.set()
+        try:
+            await cancel.wait()
+        finally:
+            await asyncio.sleep(0)
+            await bc.login()  # what reolink_aio does when sending cmd 11 logged out
+
+    async def fake_ffmpeg(media_bytes, *, sample_rate, volume):
+        return b"\x00\x00" * 1024
+
+    monkeypatch.setattr(mp, "ffmpeg_to_pcm_s16le", fake_ffmpeg)
+    monkeypatch.setattr(mp, "talk_playback", talk_with_closing_command)
+
+    play = asyncio.create_task(player.async_play_media("music", "one"))
+    await started.wait()
+    await player.async_will_remove_from_hass()
+    await asyncio.wait_for(play, timeout=1)
+
+    host = FakeHost.instances[0]
+    assert host.logout_calls == 1
+    assert not host.baichuan.logged_in  # no session left that nobody owns
+    assert player._talk_host is None
+
+
+async def test_removal_lock_wait_is_bounded(monkeypatch):
+    """A play stuck outside the cancel check must not block removal forever."""
+    monkeypatch.setattr(mp, "REMOVAL_LOCK_TIMEOUT", 0.05)
+    player = _make_player()
+    stuck = asyncio.Event()
+
+    async def resolve(media_type, media_id):
+        stuck.set()
+        await asyncio.Event().wait()
+
+    player._resolve_media_bytes = resolve
+    player._talk_host = FakeHost()
+    play = asyncio.create_task(player.async_play_media("music", "one"))
+    await stuck.wait()
+
+    async with asyncio.timeout(2):
+        await player.async_will_remove_from_hass()
+
+    assert FakeHost.instances[0].logout_calls == 1
+    assert player._talk_host is None
+    play.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await play
+    assert FakeHost.instances == [FakeHost.instances[0]]  # no new Host after removal
 
 
 async def test_removal_without_host_is_a_no_op():
