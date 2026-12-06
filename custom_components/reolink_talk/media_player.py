@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -12,8 +13,8 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
     MediaPlayerState,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import CONF_CHANNEL, CONF_REOLINK_ENTRY_IDS, DEFAULT_CHANNEL, DOMAIN
@@ -129,6 +130,9 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._lock = asyncio.Lock()
         self._volume_lock = asyncio.Lock()
         self._hardware_volume_active = False
+        self._last_camera_volume: int | None = None
+        self._volume_writes = 0
+        self._unsubscribe_camera_volume: Callable[[], None] | None = None
         self._last_ability = None
         # Set while an announcement is streaming; setting it aborts playback.
         self._cancel_playback: asyncio.Event | None = None
@@ -143,6 +147,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         self._removed = False
 
     async def async_added_to_hass(self) -> None:
+        if (entry := self.hass.config_entries.async_get_entry(self._reolink_entry_id)) is not None:
+            self.async_on_remove(entry.async_on_state_change(self._bind_camera_volume))
+            self.async_on_remove(self._unbind_camera_volume)
+            self._bind_camera_volume()
+
         # Lightweight, best-effort probe to decide if the camera supports talk.
         # We keep the entity available even if the probe fails (camera offline),
         # but if the camera explicitly reports a non-ADPCM talk type, we mark it
@@ -219,43 +228,95 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
         # in the media browser for this player.
         return await media_source.async_browse_media(self.hass, media_content_id)
 
+    @callback
+    def _unbind_camera_volume(self) -> None:
+        if self._unsubscribe_camera_volume is not None:
+            self._unsubscribe_camera_volume()
+            self._unsubscribe_camera_volume = None
+
+    @callback
+    def _bind_camera_volume(self) -> None:
+        self._unbind_camera_volume()
+        entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+        if entry is None or entry.state is not ConfigEntryState.LOADED:
+            return
+        if (data := getattr(entry, "runtime_data", None)) is None:
+            return
+        host = data.host
+        channel = self._target.channel
+        callback_id = f"{self._attr_unique_id}:volume"
+        host.async_register_update_cmd("GetAudioCfg", channel)
+        host.api.baichuan.register_callback(callback_id, self._sync_camera_volume, 264, channel)
+        unsubscribe_updates = data.device_coordinator.async_add_listener(self._sync_camera_volume)
+
+        @callback
+        def unsubscribe() -> None:
+            unsubscribe_updates()
+            host.api.baichuan.unregister_callback(callback_id)
+            host.async_unregister_update_cmd("GetAudioCfg", channel)
+
+        self._unsubscribe_camera_volume = unsubscribe
+        self._sync_camera_volume()
+
+    def _camera_volume_control(self):
+        entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
+        if (data := getattr(entry, "runtime_data", None)) is None:
+            return None
+        api = data.host.api
+        for setting in ("volume_speak", "volume"):
+            if api.supported(self._target.channel, setting):
+                return api, setting
+        return None
+
+    @callback
+    def _sync_camera_volume(self, *, confirmed_write: bool = False) -> None:
+        if self._volume_writes or (control := self._camera_volume_control()) is None:
+            return
+        api, setting = control
+        camera_volume = getattr(api, setting)(self._target.channel)
+        if camera_volume is None or (not confirmed_write and camera_volume == self._last_camera_volume):
+            return
+        self._last_camera_volume = camera_volume
+        self._hardware_volume_active = True
+        volume = camera_volume / 100
+        if self._attr_volume_level != volume:
+            self._attr_volume_level = volume
+            self.async_write_ha_state()
+
     async def async_set_volume_level(self, volume: float) -> None:
         from reolink_aio.exceptions import ReolinkError
 
         volume = max(0.0, min(1.0, float(volume)))
+        self._volume_writes += 1
         self._attr_volume_level = volume
         self.async_write_ha_state()
 
-        async with self._volume_lock:
-            # Skip stale slider steps that accumulated during an earlier write.
-            if volume != self._attr_volume_level:
-                return
-            entry = self.hass.config_entries.async_get_entry(self._reolink_entry_id)
-            data = getattr(entry, "runtime_data", None)
-            if data is None:
-                self._hardware_volume_active = False
-                return
-
-            # HA's Reolink integration already knows the camera channels and
-            # capabilities. A newly logged-in Host has neither.
-            api = data.host.api
-            channel = self._target.channel
-            camera_volume = round(volume * 100)
-            try:
-                if api.supported(channel, "volume_speak"):
-                    await api.set_volume(channel, volume_speak=camera_volume)
-                elif api.supported(channel, "volume"):
-                    await api.set_volume(channel, volume=camera_volume)
-                else:
+        confirmed = False
+        try:
+            async with self._volume_lock:
+                # Skip stale slider steps that accumulated during an earlier write.
+                if volume != self._attr_volume_level:
+                    return
+                if (control := self._camera_volume_control()) is None:
                     self._hardware_volume_active = False
                     return
-            except (ReolinkError, TimeoutError) as err:
-                self._hardware_volume_active = False
-                _LOGGER.debug(
-                    "Camera volume update failed on %s (%s); using software volume", self.entity_id, type(err).__name__
-                )
-            else:
-                self._hardware_volume_active = True
+                api, setting = control
+                try:
+                    await api.set_volume(self._target.channel, **{setting: round(volume * 100)})
+                except (ReolinkError, TimeoutError) as err:
+                    self._hardware_volume_active = False
+                    _LOGGER.debug(
+                        "Camera volume update failed on %s (%s); using software volume",
+                        self.entity_id,
+                        type(err).__name__,
+                    )
+                else:
+                    self._hardware_volume_active = True
+                    confirmed = True
+        finally:
+            self._volume_writes -= 1
+            if confirmed:
+                self._sync_camera_volume(confirmed_write=True)
 
     async def async_play_media(self, media_type: str, media_id: str, **kwargs) -> None:
         """Replace streaming music explicitly, or queue a finite clip."""

@@ -97,7 +97,8 @@ You can:
 - Use the media browser to pick local files from `media/` or TTS providers.
 - Call `media_player.play_media` from automations/scripts.
 - Use the volume slider to set Talk & Reply volume on supported cameras. Models
-  with a single speaker volume use that control. If Home Assistant cannot
+  with a single speaker volume use that control. The slider starts at the
+  camera's volume and follows changes Home Assistant receives. If Home Assistant cannot
   set camera volume, the slider adjusts the audio before sending it.
 - Abort a running announcement with `media_player.media_stop` (or the
   play/pause button on a media player card). A second `play_media` while one

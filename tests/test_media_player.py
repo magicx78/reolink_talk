@@ -126,6 +126,7 @@ def _make_player(media_dirs=None) -> ReolinkTalkPlayer:
     hass = SimpleNamespace(
         config=SimpleNamespace(media_dirs=media_dirs or {}),
         async_add_executor_job=run_in_executor,
+        config_entries=SimpleNamespace(async_get_entry=lambda entry_id: None),
     )
     player = ReolinkTalkPlayer(hass, "entry", TARGET, "Reolink Talk Test")
     player.entity_id = "media_player.reolink_talk_test"

@@ -189,7 +189,11 @@ async def test_http_music_can_pause_announce_resume_and_stop(hass: HomeAssistant
             stopped.set()
 
     bc = SimpleNamespace(send=send_command)
-    camera_api = SimpleNamespace(supported=lambda ch, capability: capability == "volume_speak", set_volume=AsyncMock())
+    camera_api = SimpleNamespace(
+        supported=lambda ch, capability: capability == "volume_speak",
+        set_volume=AsyncMock(),
+        volume_speak=lambda channel: 50,
+    )
     [camera_entry] = hass.config_entries.async_entries("reolink")
     camera_entry.runtime_data = SimpleNamespace(host=SimpleNamespace(api=camera_api))
     clip_started = asyncio.Event()
