@@ -47,9 +47,14 @@ def _parse_legacy_local_media_id(media_id: str) -> tuple[str, str] | None:
 
 
 def _path_inside(base_dir: str, relative_path: str) -> str:
-    """Join base_dir and relative_path; refuse anything that leaves base_dir."""
-    base = os.path.abspath(str(base_dir))
-    path = os.path.abspath(os.path.join(base, relative_path))
+    """Join base_dir and relative_path; refuse anything that leaves base_dir.
+
+    Both sides are resolved with realpath: a symlink inside the media folder
+    cannot lead outside it, while a media folder that is itself a symlink
+    (e.g. /media -> /mnt/data/media) still works.
+    """
+    base = os.path.realpath(str(base_dir))
+    path = os.path.realpath(os.path.join(base, relative_path))
     if path != base and not path.startswith(base + os.sep):
         raise ValueError("Invalid media path")
     return path
@@ -60,14 +65,18 @@ def local_media_candidates(media_id: str, media_dirs: Mapping[str, str]) -> list
 
     None if media_id is not a local media-source ID. The current reading
     (``.../<dir_id>/<path>``) comes first, the pre-PR-8 reading second so old
-    automations keep working. Raises ValueError if any reading leaves its
-    media directory, or if no reading names a known media directory.
+    automations keep working. A reading that would leave its media directory
+    is skipped, so the other one can still be used; no returned path lies
+    outside its directory. Raises ValueError("Invalid media path") if every
+    reading with a known directory leaves it, and ValueError("Unknown local
+    media directory") if no reading names a known directory.
     """
     current = parse_local_media_source_id(media_id)
     if current is None:
         return None
 
     candidates: list[str] = []
+    escaped = False
     readings = ((current, False), (_parse_legacy_local_media_id(media_id), True))
     for reading, legacy in readings:
         if reading is None:
@@ -78,12 +87,16 @@ def local_media_candidates(media_id: str, media_dirs: Mapping[str, str]) -> list
             base_dir = LEGACY_MEDIA_DIR_FALLBACK
         if base_dir is None:
             continue
-        path = _path_inside(base_dir, relative_path)
+        try:
+            path = _path_inside(base_dir, relative_path)
+        except ValueError:
+            escaped = True
+            continue
         if path not in candidates:
             candidates.append(path)
 
     if not candidates:
-        raise ValueError("Unknown local media directory")
+        raise ValueError("Invalid media path" if escaped else "Unknown local media directory")
     return candidates
 
 

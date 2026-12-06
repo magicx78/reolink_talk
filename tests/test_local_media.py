@@ -4,10 +4,14 @@ PR 8 reads media-source://media_source/<dir_id>/<path>. Before it, this
 integration read media-source://media_source/local/<dir_id>/<path> (and
 .../local/<file> as dir_id "media", mapped to /config/media when HA has no
 "media" dir). Automations written for the old reading must keep working, and
-neither reading may escape its media directory.
+no candidate may lie outside its media directory (symlinks included). A
+reading that would leave its folder is skipped, not fatal: the other reading
+can still be valid.
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 
@@ -101,10 +105,9 @@ def test_unknown_dir_id_under_both_readings():
 @pytest.mark.parametrize(
     "rest",
     (
-        "local/../secret.mp3",  # new reading escapes "local"
+        "local/../secret.mp3",  # new reading escapes "local", old names no known dir
         "local/local/../../secret.mp3",  # new and old reading escape "local"
-        "local//etc/passwd",  # absolute path in the new reading
-        "local/media/../secret.mp3",  # new reading stays inside, old escapes "media"
+        "local//etc/passwd",  # absolute path in the new reading, old names no known dir
         "local/media/../../secret.mp3",  # both escape
         "media/../secret.mp3",  # new reading, other dir id
     ),
@@ -120,7 +123,78 @@ def test_path_traversal_refused_via_config_media_fallback(dirs, monkeypatch):
     local, media = dirs
     monkeypatch.setattr(util, "LEGACY_MEDIA_DIR_FALLBACK", str(media))
     with pytest.raises(ValueError, match="Invalid media path"):
-        local_media_candidates(PREFIX + "local/media/../secret.mp3", {"local": str(local)})
+        local_media_candidates(PREFIX + "local/media/../../secret.mp3", {"local": str(local)})
+
+
+def _inside(paths, *folders):
+    roots = [os.path.realpath(folder) + os.sep for folder in folders]
+    return all(any(os.path.realpath(path).startswith(root) for root in roots) for path in paths)
+
+
+def test_escaping_reading_is_skipped_when_other_reading_is_inside(dirs):
+    """New reading local/door.mp3 is fine even though the old one escapes "media"."""
+    local, media = dirs
+    (local / "door.mp3").write_bytes(b"NEW")
+    media_dirs = {"local": str(local), "media": str(media)}
+    candidates = local_media_candidates(PREFIX + "local/media/../door.mp3", media_dirs)
+    assert _inside(candidates, local, media)
+    assert read_first_file(candidates) == b"NEW"
+
+
+def test_old_form_double_slash_bare_file(dirs, monkeypatch):
+    """Old code stripped the slash: .../local//door.mp3 meant /config/media/door.mp3."""
+    local, media = dirs
+    monkeypatch.setattr(util, "LEGACY_MEDIA_DIR_FALLBACK", str(media))
+    (media / "door.mp3").write_bytes(b"CONFIG_MEDIA")
+    candidates = local_media_candidates(PREFIX + "local//door.mp3", {"local": str(local)})
+    assert _inside(candidates, media)
+    assert read_first_file(candidates) == b"CONFIG_MEDIA"
+
+
+def test_double_slash_after_dir_uses_inside_reading(dirs):
+    """.../local/local//door.mp3: the old reading is absolute (skipped), the new one is inside."""
+    local, _ = dirs
+    (local / "local").mkdir()
+    (local / "local" / "door.mp3").write_bytes(b"SUB")
+    candidates = local_media_candidates(PREFIX + "local/local//door.mp3", {"local": str(local)})
+    assert _inside(candidates, local)
+    assert read_first_file(candidates) == b"SUB"
+
+
+def test_symlink_inside_media_dir_cannot_lead_outside(dirs, tmp_path):
+    """Never a path outside the media folders, never the secret's content."""
+    local, media = dirs
+    (local / "sneaky.mp3").symlink_to(tmp_path / "secret.mp3")
+    (local / "outside").symlink_to(tmp_path, target_is_directory=True)
+    media_dirs = {"local": str(local), "media": str(media)}
+
+    with pytest.raises(ValueError, match="Invalid media path"):
+        local_media_candidates(PREFIX + "local/outside/secret.mp3", media_dirs)
+    # Here the other reading is inside (media/sneaky.mp3, local/local/sneaky.mp3)
+    # but does not exist, so the lookup ends in FileNotFoundError.
+    for rest in ("local/sneaky.mp3", "local/local/sneaky.mp3"):
+        candidates = local_media_candidates(PREFIX + rest, media_dirs)
+        assert _inside(candidates, local, media)
+        with pytest.raises(FileNotFoundError):
+            read_first_file(candidates)
+
+
+def test_symlink_inside_media_dir_to_inside_is_fine(dirs):
+    local, _ = dirs
+    (local / "real.mp3").write_bytes(b"REAL")
+    (local / "alias.mp3").symlink_to(local / "real.mp3")
+    assert _find(PREFIX + "local/alias.mp3", {"local": str(local)}) == b"REAL"
+
+
+def test_media_dir_that_is_itself_a_symlink_works(dirs, tmp_path):
+    """e.g. /media -> /mnt/data/media on some installs."""
+    local, _ = dirs
+    (local / "door.mp3").write_bytes(b"LINKED")
+    link = tmp_path / "media_link"
+    link.symlink_to(local, target_is_directory=True)
+    assert _find(PREFIX + "local/door.mp3", {"local": str(link)}) == b"LINKED"
+    with pytest.raises(ValueError, match="Invalid media path"):
+        local_media_candidates(PREFIX + "local/../secret.mp3", {"local": str(link)})
 
 
 def test_error_messages_do_not_echo_the_media_id(dirs):
