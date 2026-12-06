@@ -16,6 +16,8 @@ pytest.importorskip("homeassistant.components.media_player")  # needs real HA (t
 
 from homeassistant.components.media_player import MediaPlayerState  # noqa: E402
 
+from reolink_aio.api import Host as RealHost  # noqa: E402
+
 from custom_components.reolink_talk import media_player as mp  # noqa: E402
 from custom_components.reolink_talk.media_player import ReolinkTalkPlayer, ReolinkTarget  # noqa: E402
 
@@ -45,19 +47,33 @@ class FakeLoginError(Exception):
     pass
 
 
+class FakeSocket:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class FakeBaichuan:
     """Login fails as scripted; a second attempt on the same instance is refused
-    like reolink_aio does within 15 s of the previous attempt."""
+    like reolink_aio does within 15 s of the previous attempt. A login attempt
+    opens a socket (like reolink_aio's _connect_if_needed); only a logout of a
+    logged-in session closes it."""
 
     def __init__(self, fail_login: bool) -> None:
         self.fail_login = fail_login
         self.logged_in = False
         self.login_attempts = 0
         self.probe_gate = FakeHost.probe_gate
+        self._connection = None
 
     async def login(self) -> None:
         if self.logged_in:
             return
+        if self._connection is None or self._connection._transport is None:
+            self._connection = SimpleNamespace(_transport=FakeSocket())
+            FakeHost.sockets.append(self._connection._transport)
         self.login_attempts += 1
         if self.login_attempts > 1:
             raise FakeLoginError("Last login attempt was only 0.1 sec ago, not allowing another attempt")
@@ -81,6 +97,7 @@ class FakeHost:
     probe_gate: asyncio.Event | None = None  # makes the capability probe wait
     login_gate: asyncio.Event | None = None  # makes a login wait
     logout_gate: asyncio.Event | None = None  # makes a logout wait
+    sockets: list[FakeSocket] = []
 
     def __init__(self, **kwargs) -> None:
         fail = FakeHost.login_failures.pop(0) if FakeHost.login_failures else False
@@ -94,9 +111,18 @@ class FakeHost:
             await asyncio.Event().wait()
         if FakeHost.logout_gate is not None:
             await FakeHost.logout_gate.wait()
-        # Like reolink_aio: logged out, and the 15 s login guard is reset.
-        self.baichuan.logged_in = False
-        self.baichuan.login_attempts = 0
+        bc = self.baichuan
+        # Like reolink_aio: the connection is closed only for a logged-in
+        # session; the 15 s login guard is reset either way.
+        if bc.logged_in and bc._connection is not None and bc._connection._transport is not None:
+            bc._connection._transport.close()
+            bc._connection._transport = None
+        bc.logged_in = False
+        bc.login_attempts = 0
+
+
+def open_sockets() -> list[FakeSocket]:
+    return [sock for sock in FakeHost.sockets if not sock.closed]
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +133,7 @@ def fake_host(monkeypatch):
     FakeHost.probe_gate = None
     FakeHost.login_gate = None
     FakeHost.logout_gate = None
+    FakeHost.sockets = []
     monkeypatch.setattr("reolink_aio.api.Host", FakeHost)
     return FakeHost
 
@@ -140,6 +167,12 @@ def _make_player(media_dirs=None) -> ReolinkTalkPlayer:
     player.entity_id = "media_player.reolink_talk_test"
     player.async_write_ha_state = lambda: None
     return player
+
+
+async def _until_async(condition, *, timeout: float) -> None:
+    async with asyncio.timeout(timeout):
+        while not condition():
+            await asyncio.sleep(0.01)
 
 
 async def _until(condition) -> None:
@@ -885,6 +918,7 @@ async def test_clip_interrupting_music_keeps_the_warm_host(monkeypatch):
     await player.async_will_remove_from_hass()
     assert rig.unowned_logged_in_hosts() == []
     assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+    assert open_sockets() == []
 
 
 async def test_cancelled_music_task_leaves_no_unowned_session(monkeypatch):
@@ -902,6 +936,7 @@ async def test_cancelled_music_task_leaves_no_unowned_session(monkeypatch):
     assert rig.unowned_logged_in_hosts() == []
     await rig.player.async_will_remove_from_hass()
     assert all(not h.baichuan.logged_in for h in FakeHost.instances)
+    assert open_sockets() == []  # the cut-short login's socket is closed too
 
 
 async def test_removal_during_music_closes_stream_and_logs_out(monkeypatch):
@@ -945,3 +980,41 @@ async def test_music_failure_logs_error_class_only(monkeypatch, caplog):
     assert "Music stream failed" in caplog.text
     assert "SECRET123" not in caplog.text
     assert "music.invalid" not in caplog.text
+
+
+async def test_drop_after_cut_short_login_closes_real_reolink_socket(socket_enabled):
+    """Real reolink_aio: logout() does nothing for a session that never
+    finished logging in, so the socket must be closed by us."""
+    connections = []
+    client_gone = asyncio.Event()
+
+    async def never_answer(reader, writer):
+        connections.append(writer)
+        try:
+            await reader.read()  # returns at EOF: the client closed the socket
+        except Exception:
+            pass
+        client_gone.set()
+
+    server = await asyncio.start_server(never_answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        player = _make_player()
+        host = player._talk_host = RealHost("127.0.0.1", "u", "p", port=1, bc_port=port)
+        login = asyncio.create_task(host.baichuan.login())
+        await _until_async(lambda: connections, timeout=3)
+        login.cancel()
+        await asyncio.gather(login, return_exceptions=True)
+        assert not host.baichuan._logged_in
+
+        async with asyncio.timeout(10):
+            await player._drop_talk_host()
+
+        transport = getattr(host.baichuan._connection, "_transport", None)
+        assert transport is None or transport.is_closing()
+        await asyncio.wait_for(client_gone.wait(), timeout=3)
+    finally:
+        for writer in connections:
+            writer.close()
+        server.close()
+        await server.wait_closed()

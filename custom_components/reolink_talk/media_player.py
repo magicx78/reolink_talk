@@ -236,8 +236,11 @@ class ReolinkTalkPlayer(MediaPlayerEntity):
                     await host.logout()
             except Exception as err:  # best-effort cleanup, also covers the timeout
                 _LOGGER.debug("Logout of dropped talk session on %s failed: %s", self.entity_id, type(err).__name__)
-                # reolink_aio closes the connection only at the end of logout();
-                # a cut-short logout would leave the socket open.
+            finally:
+                # reolink_aio closes the connection only at the end of a logout
+                # of a logged-in session: a cut-short logout, or a login that
+                # never finished (logout() is then a no-op), would leave the
+                # socket open. Closing an already closed transport is harmless.
                 self._close_talk_socket(host)
 
         # The Host is no longer referenced: if the caller is cancelled now
