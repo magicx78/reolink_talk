@@ -11,7 +11,8 @@
   - Decided: Recommended merge order is #12 then #13 rebased — #12 is small and independently correct; #13 needs fixes and owner
 - [ ] PR 12 mergen und Version 0.4.1 veröffentlichen  <!-- s7 -->
 - [x] PR 13 mit Korrekturen übernehmen: Lautstärke wählbar, Absicherung, Konflikt mit PR 12  <!-- s8 -->
-- [ ] PR-13-Übernahme unabhängig prüfen und als Entwurf hochladen  <!-- s9 -->
+- [x] PR-13-Übernahme unabhängig prüfen und als Entwurf hochladen  <!-- s9 -->
+  - Decided: Rated the socket leak (finding 1) important rather than pre-existing — commit 96df3e1 adds new ways to hit it and the
 - [ ] Ergebnis mit inventor7777 teilen  <!-- s4 -->
 <!-- started: 1796591272821 -->
 <!-- session: 5aded16b-c06f-54fc-bae0-30f69e66d057 -->
