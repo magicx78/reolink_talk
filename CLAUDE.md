@@ -25,7 +25,7 @@ All of the owner's projects share the "IoT OWL" look. The reference is
 - Sources are the SVGs in `brand/` and `docs/`; PNGs are rendered with
   `node brand/render.js <fonts-dir>`.
 
-## Open points (as of 2026-12-06)
+## Open points (as of 2026-12-07)
 
 Remove an item here when it is done.
 
@@ -36,11 +36,23 @@ Remove an item here when it is done.
   inventor7777) is a draft. It must be tested on a real camera before it is
   merged or released. Its description has the checklist. The fixes from the
   second review round were not reviewed independently again.
+- Test route for PR 15: a beta pre-release `v0.5.0-beta.1` from branch
+  `claude/sleepy-albattani-g6y3hx`. Claude cloud sessions cannot create GitHub
+  releases (the API returns 403) and must not work around that via workflows.
+  The owner publishes pre-releases by hand in the GitHub UI with "Set as a
+  pre-release". HACS/Marketplace cannot install branches, only releases.
+- Before PR 15 is merged to `main`, set the manifest version to a plain
+  version (e.g. `0.5.0`). Otherwise the release workflow would publish the
+  beta number as a normal release.
 - PR 13 stays open until PR 15 is merged; then close it with thanks.
-- Unanswered hardware question: with the option "use the camera's general
-  speaker volume" switched on, does siren or alarm loudness change too?
-- No camera is available to Claude sessions. Say so in every report; never
-  claim audio was tested.
+- The owner has Reolink cameras; only automated Claude runs have no hardware.
+  Say so in every report; never claim audio was tested.
+
+## Decided
+
+- Siren question (answered by inventor7777 on PR 13): the siren follows the
+  camera's general hardware volume. Therefore the option `use_general_volume`
+  stays opt-in, default off.
 
 ## How releases work
 
