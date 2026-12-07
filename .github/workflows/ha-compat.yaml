@@ -84,6 +84,31 @@ jobs:
           for attr in ("_aes_encrypt", "_connect_if_needed"):
               if not hasattr(Baichuan, attr):
                   failed.append(f"Baichuan.{attr} is missing")
+          # Camera volume (media_player.py) reads the core Reolink integration's
+          # runtime data. Missing names only disable hardware volume at runtime
+          # (software volume is used), but should be noticed here.
+          import dataclasses
+          from homeassistant.config_entries import ConfigEntry
+          from reolink_aio.api import Host
+          volume_checks = [
+              (ConfigEntry, ("async_on_state_change",)),
+              (Host, ("supported", "set_volume", "volume_speak", "volume")),
+              (Baichuan, ("register_callback", "unregister_callback")),
+          ]
+          try:
+              from homeassistant.components.reolink.host import ReolinkHost
+              from homeassistant.components.reolink.util import ReolinkData
+              volume_checks.append((ReolinkHost, ("api", "async_register_update_cmd", "async_unregister_update_cmd")))
+              fields = {f.name for f in dataclasses.fields(ReolinkData)}
+              for name in ("host", "device_coordinator"):
+                  if name not in fields:
+                      failed.append(f"ReolinkData.{name} is missing")
+          except (ImportError, TypeError) as err:
+              failed.append(f"homeassistant.components.reolink: {type(err).__name__}: {err}")
+          for cls, attrs in volume_checks:
+              for attr in attrs:
+                  if not hasattr(cls, attr):
+                      failed.append(f"{cls.__name__}.{attr} is missing")
           if failed:
               print("Breaking changes detected:")
               for item in failed:
