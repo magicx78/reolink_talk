@@ -6,7 +6,18 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .const import CONF_CHANNEL, CONF_REOLINK_ENTRY_IDS, DEFAULT_CHANNEL, DOMAIN
+from .const import (
+    CONF_CHANNEL,
+    CONF_REOLINK_ENTRY_IDS,
+    CONF_USE_GENERAL_VOLUME,
+    DEFAULT_CHANNEL,
+    DEFAULT_USE_GENERAL_VOLUME,
+    DOMAIN,
+)
+
+# Reload the entry when options change (HA >= 2025.8); older HA applies them
+# after a restart, as before.
+_OptionsFlow = getattr(config_entries, "OptionsFlowWithReload", config_entries.OptionsFlow)
 
 
 class ReolinkTalkConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -27,7 +38,7 @@ class ReolinkTalkConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return ReolinkTalkOptionsFlowHandler()
 
 
-class ReolinkTalkOptionsFlowHandler(config_entries.OptionsFlow):
+class ReolinkTalkOptionsFlowHandler(_OptionsFlow):
     async def async_step_init(self, user_input=None):
         hass = self.hass
         reolink_entries = hass.config_entries.async_entries("reolink")
@@ -52,6 +63,10 @@ class ReolinkTalkOptionsFlowHandler(config_entries.OptionsFlow):
                     CONF_CHANNEL,
                     default=self.config_entry.options.get(CONF_CHANNEL, DEFAULT_CHANNEL),
                 ): vol.Coerce(int),
+                vol.Optional(
+                    CONF_USE_GENERAL_VOLUME,
+                    default=self.config_entry.options.get(CONF_USE_GENERAL_VOLUME, DEFAULT_USE_GENERAL_VOLUME),
+                ): selector.BooleanSelector(),
             }
         )
 

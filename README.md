@@ -84,7 +84,10 @@ Copy `custom_components/reolink_talk/` into your Home Assistant
 
 The config flow needs no input — it piggybacks on the official Reolink
 integration. Via **Configure** (options) you can select which Reolink config
-entries get a talk `media_player` and which camera channel to use (default 0).
+entries get a talk `media_player`, which camera channel to use (default 0) and
+whether the volume slider may use the camera's general speaker volume (see
+[Volume](#-volume), default off). Option changes apply without a restart
+on Home Assistant 2025.8 or newer.
 
 ### ▶️ Usage
 
@@ -96,20 +99,35 @@ You can:
 
 - Use the media browser to pick local files from `media/` or TTS providers.
 - Call `media_player.play_media` from automations/scripts.
-- Use the volume slider (software volume; some camera models may also support hardware speak volume).
+- Use the volume slider (camera Talk & Reply volume where available, see
+  [Volume](#-volume)).
+- Stream HTTP(S) music, e.g. from Music Assistant (see
+  [Music playback](#-music-playback)).
 - Abort a running announcement with `media_player.media_stop` (or the
   play/pause button on a media player card). A second `play_media` while one
   is running waits for it to finish instead of cutting it off.
 
+### 🔊 Volume
+
+On cameras with a **Talk & Reply volume**, the slider sets that hardware volume.
+It starts at the camera's value and follows changes made elsewhere (Reolink app,
+the official integration). Otherwise the slider lowers the audio in software
+before it is sent; 0 is silent.
+
+Some cameras have no talk volume, only a **general speaker volume**. The slider
+leaves that alone unless you turn on **"Use the camera's general speaker volume
+when it has no talk volume"** in the options. That volume may also change the
+loudness of the siren and alarm sounds, so it is off by default.
+
 ### 🎛️ Note on media player cards
 
-This entity is an **announcement player**: it speaks whatever `play_media`
-or TTS hands it. It supports `PLAY_MEDIA`, `VOLUME_SET`, `BROWSE_MEDIA`,
-`MEDIA_ANNOUNCE`, `STOP`, `PAUSE` and `PLAY`. Stop/pause abort a running
-announcement; play is a no-op (there is nothing to resume) but must be
-advertised because Home Assistant only accepts `media_play_pause` when
-**both** `PLAY` and `PAUSE` are supported. `TURN_ON`/`TURN_OFF` are
-deliberately not implemented (a camera speaker has no power state).
+This entity supports `PLAY_MEDIA`, `VOLUME_SET`, `BROWSE_MEDIA`,
+`MEDIA_ANNOUNCE`, `STOP`, `PAUSE` and `PLAY`. Stop aborts a running clip and
+ends music; pause aborts a running clip and pauses music; play resumes paused
+music and is a no-op otherwise. `PLAY` must be advertised because Home
+Assistant only accepts `media_play_pause` when **both** `PLAY` and `PAUSE` are
+supported. `TURN_ON`/`TURN_OFF` are deliberately not implemented (a camera
+speaker has no power state).
 
 If you use `custom:mini-media-player`, set `toggle_power: false`, otherwise
 its power button calls `turn_on`/`turn_off`, which this entity does not
@@ -149,6 +167,33 @@ target:
 data:
   media_content_type: music
   media_content_id: media-source://media_source/local/doorbell.mp3
+```
+
+### 🎶 Music playback
+
+HTTP(S) music sent with `media_content_type: music` and `enqueue: replace`
+(what Music Assistant does) streams in the background through FFmpeg; the
+service call returns at once. Other `play_media` calls are clips: they play to
+the end, and a second one waits for the running one. Live streams (radio) must
+be played as music with `enqueue: replace`; a clip is downloaded whole first and
+that download is limited to 50 MB and 60 s (stop/pause abort it).
+
+- A clip or announcement interrupts the music; the music resumes afterwards if
+  it was playing.
+- Pause releases the camera's talk session but keeps the stream open; play
+  continues where it paused, as long as the source keeps the connection open
+  (live radio may end the stream after a long pause). Stop ends the music.
+- Only `http://` and `https://` URLs stream this way. Errors are logged with
+  the error type only, never the URL.
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.reolink_talk_haustuer
+data:
+  media_content_type: music
+  media_content_id: https://radio.example.com/stream.mp3
+  enqueue: replace
 ```
 
 ## `05 /` Compatible cameras

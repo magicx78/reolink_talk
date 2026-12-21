@@ -15,7 +15,11 @@
       "init": {
         "data": {
           "reolink_entry_ids": "Reolink-Geräte",
-          "channel": "Kamera-Kanal"
+          "channel": "Kamera-Kanal",
+          "use_general_volume": "Allgemeine Lautsprecher-Lautstärke der Kamera verwenden, wenn sie keine Gegensprech-Lautstärke hat"
+        },
+        "data_description": {
+          "use_general_volume": "Nur für Kameras ohne eigene Gegensprech-Lautstärke. Der Lautstärkeregler ändert dann die allgemeine Lautsprecher-Lautstärke der Kamera, was auch die Lautstärke von Sirene und Alarmtönen ändern kann. Aus: Der Regler senkt nur das Gegensprech-Audio per Software."
         }
       }
     }

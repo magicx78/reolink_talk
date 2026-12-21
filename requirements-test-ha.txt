@@ -12,3 +12,10 @@ reolink-aio==0.21.18
 # homeassistant/components/camera/manifest.json of the HA release above.
 PyTurboJPEG==1.8.3
 ruff==0.17.6
+# Home Assistant does not pin these in its package metadata, only in
+# homeassistant/package_constraints.txt, so pip would take the newest ones.
+# habluetooth 10 dropped a name the harness patches and every test errored.
+# Take the pins from package_constraints.txt of the HA release above.
+habluetooth==7.1.2
+bleak==3.0.2
+bluetooth-auto-recovery==1.6.4

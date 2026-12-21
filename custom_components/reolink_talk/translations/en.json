@@ -15,7 +15,11 @@
       "init": {
         "data": {
           "reolink_entry_ids": "Reolink devices",
-          "channel": "Camera channel"
+          "channel": "Camera channel",
+          "use_general_volume": "Use the camera's general speaker volume when it has no talk volume"
+        },
+        "data_description": {
+          "use_general_volume": "Only for cameras without a separate Talk & Reply volume. The volume slider then changes the camera's general speaker volume, which may also change the loudness of the siren and alarm sounds. Off: the slider lowers the talk audio in software only."
         }
       }
     }
