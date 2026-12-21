@@ -5,9 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.5.0-beta.1] - 2026-12-07
+## [0.5.0] - 2026-12-21
 
-Pre-release for testing on real cameras.
+Tested on real cameras by @inventor7777 as pre-release 0.5.0-beta.1: music
+streaming with pause and resume, a clip interrupting music, camera volume
+with two-way sync and the software fallback.
 
 ### Added
 
