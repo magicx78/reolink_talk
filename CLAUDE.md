@@ -25,22 +25,37 @@ All of the owner's projects share the "IoT OWL" look. The reference is
 - Sources are the SVGs in `brand/` and `docs/`; PNGs are rendered with
   `node brand/render.js <fonts-dir>`.
 
-## Open points (as of 2026-12-06)
+## Open points (as of 2026-12-21)
 
 Remove an item here when it is done.
 
-- v0.4.1 is released (short-clip fix from PR 12). The owner has not yet
-  confirmed it on their own camera: a normal announcement and a very short
-  sound.
-- PR 15 (music streaming and camera volume, taken over from PR 13 by
-  inventor7777) is a draft. It must be tested on a real camera before it is
-  merged or released. Its description has the checklist. The fixes from the
-  second review round were not reviewed independently again.
-- PR 13 stays open until PR 15 is merged; then close it with thanks.
-- Unanswered hardware question: with the option "use the camera's general
-  speaker volume" switched on, does siren or alarm loudness change too?
-- No camera is available to Claude sessions. Say so in every report; never
-  claim audio was tested.
+- v0.5.0 is released (music streaming and camera volume, PR 15, taken over
+  from PR 13 by inventor7777). inventor7777 tested the pre-release
+  `v0.5.0-beta.1` on real cameras: music with pause and resume, a clip
+  interrupting music, camera volume with two-way sync, software fallback.
+  The owner has not yet confirmed 0.5.0 or 0.4.1 on their own camera.
+- The fixes from the second review round of PR 15 were not reviewed
+  independently again; they were part of the tested beta.
+- The owner has Reolink cameras; only automated Claude runs have no hardware.
+  Say so in every report; never claim audio was tested.
+
+## Decided
+
+- Siren question (answered by inventor7777 on PR 13): the siren follows the
+  camera's general hardware volume. Therefore the option `use_general_volume`
+  stays opt-in, default off.
+- Contributor PRs: put adjustments as suggestions or commits on the
+  contributor's own PR so it merges under their name, instead of taking the
+  work over into a combined PR (promised to inventor7777 on PR 13).
+- Pre-releases for testing: Claude cloud sessions cannot create GitHub
+  releases (the API returns 403) and must not work around that via workflows.
+  The owner publishes pre-releases by hand in the GitHub UI with "Set as a
+  pre-release". HACS/Marketplace cannot install branches, only releases.
+  Before merging such a branch to `main`, set the manifest version to a plain
+  version, otherwise the release workflow publishes the beta number.
+- `requirements-test-ha.txt` pins the Bluetooth packages from Home
+  Assistant's `package_constraints.txt`; update them together with the
+  harness version.
 
 ## How releases work
 
